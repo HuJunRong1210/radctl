@@ -15,6 +15,11 @@
   - 顶栏状态 chip + 服务页进度条面板两处展示；warm-up 预热阶段单独提示
   - 服务转为 Running 时兜底补发 100%，日志行缺失也不会卡在中间
 - **官方 dashboard 内嵌** —— 独立 WebviewWindow 直接加载官方 dashboard，无需开浏览器
+- **系统托盘常驻** —— 托盘图标随状态变色（绿=运行 / 琥珀=启动加载 / 红=失败 / 灰=离线）
+  - 右键菜单：状态行 + 启动/停止/重启（按当前阶段启用/禁用）+ 打开主窗口/dashboard + 两种退出
+  - 关闭主窗口 = 隐藏到托盘，radiance 服务继续运行
+  - 「退出并停止服务」走完整停止管线后退出；「退出（保留服务后台运行）」客户端退出、已拉起的服务留在后台
+  - 应用已常驻时再次启动 → 聚焦已有主窗口，不会起第二实例
 - **radiance.yaml 图形化编辑** —— 表单 / 源码双模式
   - 基于 [eemeli/yaml](https://github.com/eemeli/yaml) 解析：保留注释、键序、未知键，
     表单只改动已知键，round-trip 不伤原文件
@@ -54,7 +59,7 @@ npm run tauri build    # release 构建 + 出 AppImage
 ```
 
 - AppImage 输出：`src-tauri/target/release/bundle/appimage/`
-- 测试：`cd src-tauri && cargo test`（进度日志解析、安全保存管线等共 8 个）
+- 测试：`cd src-tauri && cargo test`（进度日志解析、安全保存管线、托盘映射等共 12 个）
 
 ## 架构
 
@@ -91,6 +96,7 @@ npm run tauri build    # release 构建 + 出 AppImage
     ├── lib.rs              # 命令注册 + setup
     ├── server.rs           # 进程管理、状态机、进度解析
     ├── config.rs           # YAML 加载/校验/安全保存/备份
+    ├── tray.rs             # 系统托盘（状态图标 + 右键菜单）
     ├── poller.rs           # /health 轮询
     └── state.rs            # Phase / ServerStatus 等共享类型
 ```

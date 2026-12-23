@@ -1,0 +1,322 @@
+//! 系统托盘：状态色图标 + 右键菜单（服务控制 / 窗口 / 退出）。
+//!
+//! 图标随状态机变色，菜单项按当前阶段启用/禁用；
+//! 状态更新统一走 `update()`，由 ServerManager 的状态变迁（emit_state）触发。
+
+use crate::server::ServerManager;
+use crate::state::ServerStatus;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuBuilder, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager};
+
+pub const TRAY_ID: &str = "tray";
+
+/// 退出意图标记：置位后主窗口 close-requested 不再拦截，app.exit() 才能真正结束。
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// 上一次更新过的阶段（idx），阶段没变就不重复 set_icon，减少 SNI D-Bus 抖动。
+static LAST_PHASE: AtomicU8 = AtomicU8::new(99);
+
+// 状态图标（32x32 PNG，脚本生成：tools 见 make-tray-icons）
+const ICON_RUNNING: &[u8] = include_bytes!("../icons/tray/running.png");
+const ICON_ACTIVE: &[u8] = include_bytes!("../icons/tray/active.png");
+const ICON_FAILED: &[u8] = include_bytes!("../icons/tray/failed.png");
+const ICON_OFFLINE: &[u8] = include_bytes!("../icons/tray/offline.png");
+
+/// 阶段 → 图标文件名（可单测的映射）。
+pub fn icon_file(phase: &str) -> &'static str {
+    match phase {
+        "running" => "running.png",
+        "failed" => "failed.png",
+        "offline" | "stopping" => "offline.png",
+        // starting / loading
+        _ => "active.png",
+    }
+}
+
+fn icon_bytes(phase: &str) -> &'static [u8] {
+    match icon_file(phase) {
+        "running.png" => ICON_RUNNING,
+        "active.png" => ICON_ACTIVE,
+        "failed.png" => ICON_FAILED,
+        _ => ICON_OFFLINE,
+    }
+}
+
+fn icon_image(phase: &str) -> Option<tauri::image::Image<'static>> {
+    // 运行时解码 PNG → RGBA（图标由脚本一次性生成，尺寸 32x32）
+    let decoder = png::Decoder::new(std::io::Cursor::new(icon_bytes(phase)));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = Vec::with_capacity((reader.info().width * reader.info().height * 4) as usize);
+    reader.next_frame(&mut buf).ok()?;
+    Some(tauri::image::Image::new_owned(
+        buf,
+        reader.info().width,
+        reader.info().height,
+    ))
+}
+
+/// 阶段 → 内部索引（用于"是否变化"的比较，可单测）。
+pub fn phase_idx(phase: &str) -> u8 {
+    match phase {
+        "offline" => 0,
+        "starting" => 1,
+        "loading" => 2,
+        "running" => 3,
+        "stopping" => 4,
+        "failed" => 5,
+        _ => 0,
+    }
+}
+
+/// 托盘提示 / 菜单状态行文案。
+pub fn status_text(status: &ServerStatus) -> String {
+    match status.phase.as_str() {
+        "running" => format!("radiance: 运行中 ({})", status.address),
+        "starting" => "radiance: 启动中…".into(),
+        "loading" => "radiance: 加载模型中…".into(),
+        "stopping" => "radiance: 停止中…".into(),
+        "failed" => "radiance: 失败".into(),
+        _ => "radiance: 离线".into(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuFlags {
+    pub start: bool,
+    pub stop: bool,
+    pub restart: bool,
+}
+
+/// 阶段 → 菜单启用矩阵。
+pub fn menu_flags(phase: &str) -> MenuFlags {
+    match phase {
+        "offline" | "failed" => MenuFlags {
+            start: true,
+            stop: false,
+            restart: false,
+        },
+        "starting" | "loading" | "running" => MenuFlags {
+            start: false,
+            stop: true,
+            restart: true,
+        },
+        // stopping
+        _ => MenuFlags {
+            start: false,
+            stop: false,
+            restart: false,
+        },
+    }
+}
+
+fn set_quitting() {
+    QUITTING.store(true, Ordering::Relaxed);
+}
+
+/// 主窗口 close-requested 处理用：正在退出时放行真实关闭。
+pub fn is_quitting() -> bool {
+    QUITTING.load(Ordering::Relaxed)
+}
+
+/// 状态变迁后调用：阶段变化时换图标 + 重建菜单（状态行与启用矩阵）+ tooltip。
+/// 阶段未变则完全跳过，避免 SNI D-Bus 抖动（健康轮询会反复触发本函数）。
+pub fn update(app: &AppHandle, status: &ServerStatus) {
+    let idx = phase_idx(status.phase.as_str());
+    if LAST_PHASE.load(Ordering::Relaxed) == idx {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if let Some(img) = icon_image(status.phase.as_str()) {
+        let _ = tray.set_icon(Some(img));
+    }
+    let _ = tray.set_tooltip(Some(status_text(status)));
+    // 重建整个菜单：状态行文案与启停启用矩阵随阶段变化
+    if let Ok(menu) = build_menu(app, status) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    LAST_PHASE.store(idx, Ordering::Relaxed);
+}
+
+fn build_menu(
+    manager: &impl Manager<tauri::Wry>,
+    status: &ServerStatus,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let text = status_text(status);
+    let flags = menu_flags(status.phase.as_str());
+    MenuBuilder::new(manager)
+        .item(&MenuItem::with_id(manager, "tray-status", text, false, None::<&str>)?)
+        .item(&PredefinedMenuItem::separator(manager)?)
+        .item(&MenuItem::with_id(manager, "tray-start", "启动 radiance", flags.start, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-stop", "停止 radiance", flags.stop, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-restart", "重启 radiance", flags.restart, None::<&str>)?)
+        .item(&PredefinedMenuItem::separator(manager)?)
+        .item(&MenuItem::with_id(manager, "tray-open-main", "打开主窗口", true, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-open-dash", "打开官方 dashboard", true, None::<&str>)?)
+        .item(&PredefinedMenuItem::separator(manager)?)
+        .item(&MenuItem::with_id(manager, "tray-quit-stop", "退出并停止服务", true, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-quit-keep", "退出（保留服务后台运行）", true, None::<&str>)?)
+        .build()
+}
+
+fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    let id = event.id().0.as_str();
+    match id {
+        "tray-start" => {
+            let mgr = app.state::<crate::AppInner>().mgr.clone();
+            let a2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // 失败路径已由 mgr.start 内部写日志 + 置 Failed；
+                // 个别提前返回的错误（如检测到已有进程）只提示不炸状态
+                if let Err(e) = mgr.start(a2.clone()).await {
+                    if a2.state::<crate::AppInner>().mgr.status().phase != "failed" {
+                        let _ = a2.emit(
+                            "log-line",
+                            serde_json::json!({
+                                "t": crate::server::now_ms(),
+                                "level": "warn",
+                                "text": format!("启动失败: {e}")
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+        "tray-stop" => {
+            let mgr = app.state::<crate::AppInner>().mgr.clone();
+            let a2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = mgr.stop(a2).await;
+            });
+        }
+        "tray-restart" => {
+            let mgr: Arc<ServerManager> = app.state::<crate::AppInner>().mgr.clone();
+            let a2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let m2 = Arc::clone(&mgr);
+                let _ = mgr.stop(a2.clone()).await;
+                let _ = m2.start(a2).await;
+            });
+        }
+        "tray-open-main" => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }
+        "tray-open-dash" => {
+            let state = app.state::<crate::AppInner>();
+            if let Err(e) = crate::dashboard_open(app.clone(), state) {
+                let _ = app.emit(
+                    "log-line",
+                    serde_json::json!({
+                        "t": crate::server::now_ms(),
+                        "level": "warn",
+                        "text": format!("打开 dashboard 失败: {e}")
+                    }),
+                );
+            }
+        }
+        "tray-quit-stop" => {
+            set_quitting();
+            let mgr = app.state::<crate::AppInner>().mgr.clone();
+            let a2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // 走完整停止管线（SIGTERM → 30s drain → SIGKILL）再退出
+                let _ = mgr.stop(a2.clone()).await;
+                a2.exit(0);
+            });
+        }
+        "tray-quit-keep" => {
+            // 客户端退出，已拉起的服务留在后台
+            set_quitting();
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+/// setup 阶段调用一次：建菜单 + 托盘图标。
+pub fn init(app: &tauri::App) -> tauri::Result<()> {
+    let status = app.state::<crate::AppInner>().mgr.status();
+    let menu = build_menu(app, &status)?;
+    // 图标为编译期内嵌的脚本生成产物，解码失败只会发生在产物被手工篡改时
+    let icon = icon_image(status.phase.as_str())
+        .expect("embedded tray icon failed to decode");
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip(&status_text(&status))
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(on_menu_event)
+        .build(app)?;
+    LAST_PHASE.store(phase_idx(status.phase.as_str()), Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(phase: &str) -> ServerStatus {
+        ServerStatus {
+            phase: phase.into(),
+            pid: None,
+            config_path: "cfg".into(),
+            binary: "bin".into(),
+            error: None,
+            started_at: None,
+            address: "127.0.0.1:8000".into(),
+        }
+    }
+
+    #[test]
+    fn icon_mapping() {
+        assert_eq!(icon_file("running"), "running.png");
+        assert_eq!(icon_file("starting"), "active.png");
+        assert_eq!(icon_file("loading"), "active.png");
+        assert_eq!(icon_file("stopping"), "offline.png");
+        assert_eq!(icon_file("offline"), "offline.png");
+        assert_eq!(icon_file("failed"), "failed.png");
+    }
+
+    #[test]
+    fn menu_flags_matrix() {
+        let off = menu_flags("offline");
+        assert!(off.start && !off.stop && !off.restart);
+        let fail = menu_flags("failed");
+        assert!(fail.start && !fail.stop && !fail.restart);
+        for p in ["starting", "loading", "running"] {
+            let f = menu_flags(p);
+            assert!(!f.start && f.stop && f.restart, "phase {p}");
+        }
+        let stop = menu_flags("stopping");
+        assert!(!stop.start && !stop.stop && !stop.restart);
+    }
+
+    #[test]
+    fn status_text_shows_address_when_running() {
+        assert!(status_text(&st("running")).contains("127.0.0.1:8000"));
+        assert_eq!(status_text(&st("offline")), "radiance: 离线");
+        assert_eq!(status_text(&st("failed")), "radiance: 失败");
+    }
+
+    #[test]
+    fn phase_idx_values() {
+        let pairs = [
+            ("offline", 0u8),
+            ("starting", 1),
+            ("loading", 2),
+            ("running", 3),
+            ("stopping", 4),
+            ("failed", 5),
+        ];
+        for (s, i) in pairs {
+            assert_eq!(phase_idx(s), i, "phase {s}");
+        }
+    }
+}

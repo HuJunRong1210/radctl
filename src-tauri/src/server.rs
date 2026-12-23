@@ -25,7 +25,7 @@ struct Inner {
     last_health: Option<HealthPayload>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -121,7 +121,10 @@ impl ServerManager {
     }
 
     fn emit_state(&self, app: &AppHandle) {
-        let _ = app.emit("server-state", self.status());
+        let st = self.status();
+        // 状态行/图标/菜单启用矩阵与前端 chip 同步刷新
+        crate::tray::update(app, &st);
+        let _ = app.emit("server-state", st);
     }
 
     fn emit_log(&self, app: &AppHandle, level: &str, text: &str) {
@@ -534,7 +537,7 @@ async fn watch_health(mgr: Arc<ServerManager>, app: AppHandle) {
                         g.error = Some("radiance 进程已退出（见日志）".into());
                         g.pid = None;
                         drop(g);
-                        app.emit("server-state", mgr.status()).ok();
+                        mgr.emit_state(&app);
                         return;
                     }
                     _ => {}
@@ -557,7 +560,7 @@ async fn watch_health(mgr: Arc<ServerManager>, app: AppHandle) {
                     g.phase = Phase::Running;
                     g.started_at = Some(now_ms() as f64 / 1000.0);
                     drop(g);
-                    app.emit("server-state", mgr.status()).ok();
+                    mgr.emit_state(&app);
                     // 兜底：即使没抓到日志行，也保证前端进度到 100%
                     app.emit(
                         "load-progress",

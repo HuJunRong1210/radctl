@@ -11,6 +11,7 @@ mod config;
 mod poller;
 mod server;
 mod state;
+mod tray;
 
 struct AppInner {
     mgr: Arc<ServerManager>,
@@ -150,6 +151,23 @@ pub fn run() {
     );
 
     tauri::Builder::default()
+        // 已常驻时再次启动 → 聚焦已有主窗口，不起第二实例
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        // 关主窗口 = 隐藏到托盘，radiance 服务继续跑；「退出并停止服务」置位后放行
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && !tray::is_quitting() {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
         .manage(AppInner { mgr: mgr.clone() })
         .invoke_handler(tauri::generate_handler![
             server_start,
@@ -169,6 +187,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             poller::start(handle, mgr);
+            tray::init(app)?;
             Ok(())
         })
         .run(tauri::generate_context!())
