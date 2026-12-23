@@ -1,0 +1,166 @@
+import { useEffect, useState } from "react";
+import {
+  Activity,
+  FileText,
+  LayoutDashboard,
+  Radio,
+  Zap,
+} from "lucide-react";
+import {
+  getServerStatus,
+  healthLast,
+  onHealth,
+  onLoadProgress,
+  onServerState,
+  type HealthPayload,
+  type LoadProgress,
+  type ServerStatus,
+} from "./lib/ipc";
+import ServicePage from "./pages/ServicePage";
+import ConfigPage from "./pages/ConfigPage";
+import DashboardPage from "./pages/DashboardPage";
+
+type Page = "service" | "config" | "dashboard";
+
+function loadProgressLabel(phase: string, p: LoadProgress | null): string {
+  if (p?.kind === "done") return "模型已加载";
+  if (p?.kind === "warming") return "预热中…";
+  if (p?.frac != null) return `加载模型 ${Math.min(100, Math.round(p.frac * 100))}%`;
+  return phase === "starting" ? "启动中…" : "加载模型…";
+}
+
+const PHASE_LABEL: Record<string, { text: string; cls: string }> = {
+  offline: { text: "离线", cls: "bg-ink-700 text-ink-300" },
+  starting: { text: "启动中", cls: "bg-accent/20 text-accent" },
+  loading: { text: "加载模型", cls: "bg-warn/20 text-warn" },
+  running: { text: "运行中", cls: "bg-ok/20 text-ok" },
+  stopping: { text: "停止中", cls: "bg-warn/20 text-warn" },
+  failed: { text: "失败", cls: "bg-err/20 text-err" },
+};
+
+export default function App() {
+  const [page, setPage] = useState<Page>("service");
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
+
+  useEffect(() => {
+    getServerStatus().then(setStatus).catch(() => {});
+    healthLast().then(setHealth).catch(() => {});
+    const unsubs = [
+      onServerState((s) => {
+        setStatus(s);
+        if (!["starting", "loading"].includes(s.phase)) setLoadProgress(null);
+      }),
+      onHealth(setHealth),
+      onLoadProgress(setLoadProgress),
+    ];
+    return () => {
+      unsubs.forEach((p) =>
+        p.then((f) => f()).catch(() => {}),
+      );
+    };
+  }, []);
+
+  const phase = status?.phase ?? "offline";
+  const phaseInfo = PHASE_LABEL[phase] ?? PHASE_LABEL.offline;
+  const online = health?.online ?? false;
+  const loadPct =
+    loadProgress?.frac != null
+      ? Math.min(100, Math.round(loadProgress.frac * 100))
+      : null;
+
+  const nav: { id: Page; label: string; icon: typeof Activity }[] = [
+    { id: "service", label: "服务", icon: Activity },
+    { id: "config", label: "配置", icon: FileText },
+    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  ];
+
+  return (
+    <div className="flex h-full bg-ink-950 text-slate-200">
+      {/* 侧边栏 */}
+      <aside className="flex w-44 shrink-0 flex-col border-r border-ink-800 bg-ink-900">
+        <div className="flex items-center gap-2 px-4 py-4">
+          <Zap size={18} className="text-accent" />
+          <span className="text-sm font-semibold tracking-wide">radctl</span>
+        </div>
+        <nav className="flex flex-col gap-1 px-2">
+          {nav.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setPage(id)}
+              className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+                page === id
+                  ? "bg-ink-700 text-white"
+                  : "text-slate-400 hover:bg-ink-800 hover:text-slate-200"
+              }`}
+            >
+              <Icon size={16} />
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto px-4 py-3 text-[11px] text-slate-500">
+          radiance 控制台
+        </div>
+      </aside>
+
+      {/* 主区域 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* 顶栏状态条 */}
+        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-ink-800 bg-ink-900 px-4">
+          <span className="text-sm font-medium text-slate-300">
+            {nav.find((n) => n.id === page)?.label}
+          </span>
+          <div className="ml-auto flex items-center gap-2">
+            {status?.pid != null && (
+              <span className="rounded bg-ink-800 px-2 py-0.5 text-[11px] text-slate-400">
+                pid {status.pid}
+              </span>
+            )}
+            {status && (
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${phaseInfo.cls}`}
+              >
+                {phaseInfo.text}
+              </span>
+            )}
+            {status && (phase === "starting" || phase === "loading") && (
+              <span className="flex items-center gap-2 rounded bg-ink-800 px-2 py-0.5 text-[11px]">
+                <span className="text-slate-300">
+                  {loadProgressLabel(phase, loadProgress)}
+                </span>
+                {loadPct != null && (
+                  <span className="h-1 w-14 overflow-hidden rounded bg-ink-600">
+                    <span
+                      className="block h-full rounded-r bg-accent transition-[width] duration-300"
+                      style={{ width: `${loadPct}%` }}
+                    />
+                  </span>
+                )}
+              </span>
+            )}
+            <span
+              className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium ${
+                online
+                  ? "bg-ok/20 text-ok"
+                  : "bg-ink-700 text-slate-400"
+              }`}
+            >
+              <Radio size={12} className={online ? "text-ok" : ""} />
+              {online
+                ? `在线 ${status?.address ?? ""}`
+                : `离线 ${status?.address ?? ""}`}
+            </span>
+          </div>
+        </header>
+
+        <main className="min-h-0 flex-1 overflow-auto">
+          {page === "service" && <ServicePage status={status} health={health} />}
+          {page === "config" && <ConfigPage />}
+          {page === "dashboard" && <DashboardPage online={online} />}
+        </main>
+      </div>
+    </div>
+  );
+}

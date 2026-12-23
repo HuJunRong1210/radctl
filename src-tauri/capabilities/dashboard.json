@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dashboard",
+  "description": "允许 dashboard 窗口加载并访问 radiance 官方监控页",
+  "remote": {
+    "urls": ["http://127.0.0.1:8000/*"]
+  },
+  "windows": ["dashboard"],
+  "permissions": ["core:default"]
+}
