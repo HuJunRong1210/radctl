@@ -2,9 +2,32 @@
 
 **radiance / KVMem 本地推理服务器的 Linux 桌面控制台（v0.2.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供模型库管理、单/多卡编排、KVMem 256K 双模式切换、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速与 OpenCode 一键接入。
 
-仓库同时附带在 **AMD RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板、KVMem Linux 编译/启动脚本及完整文档。
+仓库同时附带在 **AMD Ryzen 7 9800X3D + RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板、KVMem Linux 编译/启动脚本及从零安装指南。
 
-> 模型权重文件（`.rad`）体积较大，不包含在本仓库中；下载地址与 SHA-256 见 [docs/MODELS.md](docs/MODELS.md)。
+> 模型权重文件（`.rad`）体积较大，不包含在本仓库中；完整部署步骤见 [docs/INSTALL.md](docs/INSTALL.md)，下载地址与 SHA-256 见 [docs/MODELS.md](docs/MODELS.md)。
+
+---
+
+## 文档导航
+
+| 文档 | 内容 |
+| --- | --- |
+| **[docs/INSTALL.md](docs/INSTALL.md)** | **从零完整安装流程**：系统依赖 → `radiance` 安装（AUR / 源码）→ `KVMem` 编译 → 模型下载校验 → `rad-tune` → `radctl` 安装/构建 → OpenCode 接入 → 常见排错 |
+| **[docs/MODELS.md](docs/MODELS.md)** | 参考主机配置、`Qwen4-35B-A3B` 与 `Qwen3.8-27B` 内存/显存账单、配置键逐项说明、实测跑分 |
+| **[docs/KVMEM.md](docs/KVMEM.md)** | `KVMem + radiance 2.2.0` 通用 RDNA4 构建、全部环境变量、兼容矩阵与纯 RAM `256K` 实测 |
+| **[docs/TUNING.md](docs/TUNING.md)** | `rad-tune` 补跑前后对比、`draft-hybrid-match` A/B 测试、`15 GiB RAM` 调参经验与系统级优化 |
+
+---
+
+## 参考主机配置与实测性能速览
+
+- **环境**：CachyOS Linux (`7.4.0-1-cachyos`) · Ryzen 7 9800X3D · **RX 9070 XT (`gfx1201`, 16 GiB VRAM, ReBAR ON, PCIe 4.0 x16)** · `15.25 GiB RAM` + `15.2 GiB zram0` · Predator GM7 1TB NVMe · `ROCm 10.2.0`
+
+| 模型 / 模式 | 上下文 | 量化 / KV / State | Prefill | Decode | 说明 |
+| --- | ---: | --- | ---: | ---: | --- |
+| **Qwen4-35B-A3B**（`radiance 2.12.1`） | **`128K` (`131,104`)** | `IQ3R-V4` / `i4r` / `f32` | **`5,985 t/s`** | **`329 – 351 t/s`** | `104K` 三针 **3/3**，保留视觉，**零 SSD 写入** |
+| **Qwen3.8-27B**（`radiance 2.12.1`） | `70K` (`71,892`) | `IQ3R-V4` / `i4r` / `f16` | `~2,500 t/s` | `110 – 152 t/s` | 纯显存，保留视觉与 `2080 MiB` 前缀缓存 |
+| **Qwen3.8-27B**（KVMem `2.2.0`） | **`256K` (`262,144`)** | `IQ3R-V4` / `bf16` / `f16` | `~1,919 t/s` | `72 – 122 t/s` | 纯显存 + RAM 分页，默认关溢出，25K 针 **100%** |
 
 ---
 
@@ -42,36 +65,24 @@
 
 ---
 
-## 本机实测性能速览（RX 9070 XT 16GB + 15.25GB RAM）
-
-| 模型 / 模式 | 上下文 | 量化 / 精度 | Prefill | Decode | 说明 |
-| --- | ---: | --- | ---: | ---: | --- |
-| **Qwen4-35B-A3B**（标准） | **`128K` (`131,104`)** | `IQ3R-V4` + `i4r` / `f32` | **`5,985 t/s`** | **`329 – 351 t/s`** | `104K` 三针 **3/3**，保留视觉，零 SSD 写入 |
-| **Qwen3.8-27B**（标准） | `70K` (`71,892`) | `IQ3R-V4` + `i4r` / `f16` | `~2,500 t/s` | `110 – 152 t/s` | 纯显存，保留视觉与前缀缓存 |
-| **Qwen3.8-27B**（KVMem） | **`256K` (`262,144`)** | `IQ3R-V4` + `bf16` / `f16` | `~1,919 t/s` | `72 – 122 t/s` | 纯显存 + RAM 分页，25K 针 **100%** |
-
-详细配置与测试数据见：
-- [docs/MODELS.md](docs/MODELS.md) —— Qwen4-35B-A3B 与 Qwen3.8-27B 下载、内存账单与实测
-- [docs/KVMEM.md](docs/KVMEM.md) —— KVMem + Radiance Linux 通用 RDNA4 编译与运行
-- [docs/TUNING.md](docs/TUNING.md) —— `rad-tune`、`draft-hybrid-match` A/B 测试与系统级优化
-
----
-
 ## 快速开始
+
+> 初次搭建请按 [docs/INSTALL.md](docs/INSTALL.md) 逐步操作（含 `radiance-inference` 安装与 `KVMem` 编译）。
 
 ### 方式一：直接使用 Release AppImage
 
-1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.2.0_amd64.AppImage` 并赋予执行权限：
+1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.2.0_amd64.AppImage` 与 `.sha256` 校验文件：
    ```bash
+   sha256sum -c radctl_0.2.0_amd64.AppImage.sha256
    chmod +x radctl_0.2.0_amd64.AppImage
    ./radctl_0.2.0_amd64.AppImage
    ```
-2. 按 [docs/MODELS.md](docs/MODELS.md) 准备模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换路径。
+2. 按 [docs/MODELS.md](docs/MODELS.md) 下载模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换占位路径。
 3. 如需使用 **KVMem 256K 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。
 
 ### 方式二：从源码构建
 
-环境依赖：Rust、`node`、`webkit2gtk-4.1`、`libappindicator3`、可选 `kdialog`/`zenity`（文件选择器）。
+环境依赖：Rust、`node`、`webkit2gtk-4.1`、`libayatana-appindicator`、`librsvg`、`openssl`、`pkgconf`，可选 `kdialog`/`zenity`（文件选择器）。
 
 ```bash
 # 前端构建与类型检查
@@ -80,7 +91,7 @@ npm ci && npm run build
 # ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
 
 # Rust 单元测试
-cd src-tauri && cargo test --lib && cd ..
+(cd src-tauri && cargo test --lib)
 
 # 打包 AppImage
 ./node_modules/.bin/tauri build --config '{"build":{"beforeBuildCommand":""}}'
@@ -101,7 +112,7 @@ RADCTL_MOCK_GPUS=2 ./src-tauri/target/release/radctl
 ├── src-tauri/              # Rust + Tauri 2 后端（进程管理、模型库、GPU、诊断、调优、托盘）
 ├── configs/                # 脱敏后的 Qwen4 / Qwen3.8 / radctl / OpenCode 配置模板
 ├── scripts/                # KVMem + Radiance Linux 编译与启动脚本
-└── docs/                   # 模型指南、KVMem 指南与调优实测记录
+└── docs/                   # 完整安装指南、模型与硬件实测、KVMem 指南、调优记录
 ```
 
 ## 环境变量
