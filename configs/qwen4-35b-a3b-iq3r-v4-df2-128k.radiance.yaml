@@ -1,0 +1,45 @@
+# Qwen4-35B-A3B IQ3R-V4 + DFlash2 —— 单卡 16GB VRAM + 15GB RAM 优化配置（128K, 保留视觉）
+#
+# 模型下载:
+#   https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ3R-V4-DFlash2
+#   文件: qwen4-35b-a3b-iq3r-v4-df2.rad (36.10 GiB)
+#   SHA-256: f221a7ed6df34e5ba7c93aa8279a630b8e077e51b138b7ab3b29acfd059b27f5
+#
+# 说明:
+#   - 19 GiB E4M3 n-gram 查找表走 ngram-placement: disk（只读映射 NVMe，零 SSD 写入）
+#   - 约 10.16 GiB 热专家常驻 16GB VRAM，约 1.28 GiB 冷专家放在 host-pool-mib（内存）
+#   - 若不需要视觉识图，可删除 vision-tower-placement 并加 mm-max-patches: 0，再省 ~852 MiB 内存
+#   - 务必把路径替换为你的实际路径
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  radiance-home: /path/to/.local/share/radiance-home
+
+scheduler:
+  warm-up: false
+
+memory:
+  gpu-headroom-mib: 96
+  host-headroom-mib: 2048
+
+models:
+  qwen4:
+    model: /path/to/models/qwen4-35b-a3b-iq3r-v4-df2.rad
+    tp: 1
+    cards: [0]
+    placement: expert_tiered
+    ngram-placement: disk
+    embedding-placement: ram
+    vision-tower-placement: ram
+    host-pool-mib: 3584
+    max-num-seqs: 1
+    max-num-batched-tokens: 256
+    max-model-len: 131072
+    kv-cache-dtype: i4r
+    state-cache-dtype: f32
+    prefix-cache-mib: 0
+    draft-coupling: on
+    draft-verify: traversal
+    draft-window: adaptive
+    draft-hybrid-match: 6

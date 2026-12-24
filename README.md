@@ -1,106 +1,118 @@
 # radctl
 
-**radiance 本地推理服务器的桌面控制台** —— 用 Rust + [Tauri 2](https://tauri.app) 编写，
-把启动/停止服务、观察模型加载、编辑配置文件这几件日常操作收进一个原生窗口。
+**radiance / KVMem 本地推理服务器的 Linux 桌面控制台（v0.2.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供模型库管理、单/多卡编排、KVMem 256K 双模式切换、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速与 OpenCode 一键接入。
 
-## 功能
+仓库同时附带在 **AMD RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板、KVMem Linux 编译/启动脚本及完整文档。
 
-- **服务管理** —— 启动 / 停止 / 重启 radiance 进程
-  - 启动前自动 `radiance --check` 预检配置，并做单实例互斥（已有实例在跑则拒绝重复启动）
-  - 停止走 SIGTERM，给 30 秒 drain 时间，超时才 SIGKILL
-  - 实时日志流（错误/警告着色，500ms 批量渲染，上限 5000 行）
-- **模型加载进度** —— 启动后实时显示加载百分比、已读/总量、读取速率
-  - 原理：客户端拉起 radiance 时注入 `RADIANCE_LOG=debug` 与 `RADIANCE_DEBUG_LOAD_EVERY_MIB=256`，
-    解析其 stdout/stderr 里的进度日志行（`load: X of Y read, … GB/s, …`）
-  - 顶栏状态 chip + 服务页进度条面板两处展示；warm-up 预热阶段单独提示
-  - 服务转为 Running 时兜底补发 100%，日志行缺失也不会卡在中间
-- **官方 dashboard 内嵌** —— 独立 WebviewWindow 直接加载官方 dashboard，无需开浏览器
-- **系统托盘常驻** —— 托盘图标随状态变色（绿=运行 / 琥珀=启动加载 / 红=失败 / 灰=离线）
-  - 右键菜单：状态行 + 启动/停止/重启（按当前阶段启用/禁用）+ 打开主窗口/dashboard + 两种退出
-  - 关闭主窗口 = 隐藏到托盘，radiance 服务继续运行
-  - 「退出并停止服务」走完整停止管线后退出；「退出（保留服务后台运行）」客户端退出、已拉起的服务留在后台
-  - 应用已常驻时再次启动 → 聚焦已有主窗口，不会起第二实例
-- **radiance.yaml 图形化编辑** —— 表单 / 源码双模式
-  - 基于 [eemeli/yaml](https://github.com/eemeli/yaml) 解析：保留注释、键序、未知键，
-    表单只改动已知键，round-trip 不伤原文件
-  - **安全保存管线**：新内容先写 `.yaml.tmp` → `radiance --check` 不通过直接拒写 →
-    通过才备份 `.bak-<时间戳>`（滚动保留 10 份）→ 写入正身
-  - 配置页提供备份列表与一键回滚
+> 模型权重文件（`.rad`）体积较大，不包含在本仓库中；下载地址与 SHA-256 见 [docs/MODELS.md](docs/MODELS.md)。
 
-> 说明：加载进度只对 **radctl 自己拉起** 的 radiance 实例有效（外部手动启动的实例没有日志管道）。
+---
 
-## 环境要求
+## 核心功能
 
-- Linux x86-64（Wayland / X11 桌面）
-- 系统依赖：`webkit2gtk-4.1`、`libappindicator3` 等（Tauri Linux 标准依赖）
-- `radiance` 可执行文件：默认从 `PATH` 查找（`which radiance`），
-  也可用环境变量 `RADCTL_BIN` 显式指定
-- 配置文件：默认 `~/radiance.yaml`，可用 `RADCTL_CONFIG` 覆盖
+5 页侧栏控制台结构：
 
-| 环境变量 | 默认值 | 说明 |
-|---|---|---|
-| `RADCTL_BIN` | `which radiance` | radiance 可执行文件路径 |
-| `RADCTL_CONFIG` | `~/radiance.yaml` | 配置文件路径 |
+1. **服务**
+   - **运行控制**：启动 / 停止 / 重启、**`标准 · Radiance` ↔ `⚡ KVMem (256K)`** 一键互斥切换（自动先停后起）
+   - **动态模型信息条**：实时展示当前模型名、架构/量化、`KV / State` 精度、上下文长度、分层模式（`expert_tiered` / `ngram:disk`）、草稿与视觉状态
+   - **启动前自检灯号**：显存空闲、内存可用、`.tune` 缓存条数；快捷按钮直达官方 Dashboard 与一键复制 API Base URL
+   - **KVMem 256K 参数卡片**：**默认关闭 SSD 溢出**（纯显存 + RAM，零 SSD 写入），支持按需勾选开启；内置实测预设按钮（`推荐 f16` / `无损 f32` / `高吞吐 512`）与低内存预警
+   - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ GPU/RAM/CPU EPP 实时遥测 + 模型快捷切换
+2. **模型库**
+   - 多目录 `.rad` 扫描与原生 `kdialog`/`zenity` 文件/目录选择器
+   - `RAD1/RAD2` 文件头声明大小与实际文件大小完整性校验（自动拦截残缺文件）
+   - `rad-info` 元信息解析（架构、量化、层数、训练上下文、MoE 专家数、视觉、DFlash2/MTP）
+   - 每模型专属预设（含 `placement`、`ngram-placement`、`host-pool-mib`、`host-headroom-mib` 等分层参数），一键安全切换并重启
+3. **配置**
+   - 表单 / YAML 双模式，基于 [eemeli/yaml](https://github.com/eemeli/yaml) 保留注释、键序与未知键
+   - GPU 显卡图形化勾选（单卡自动折叠多卡参数区，检测到 2+ 卡或 `RADCTL_MOCK_GPUS=2` 时自动展开）
+   - 支持 `tp` / `cards` / `tp-wire` / `placement` / `ngram-placement` / `host-pool-mib` / `expert-split` / `park` / `draft-window` / `draft-hybrid-match` / `mm-max-patches` 以及 `groups`（`together` / `exclusive`）
+   - **安全保存管线**：先写临时文件 → `radiance --check` 校验 → 备份 `.bak-<ts>`（留 10 份）→ 原子 `rename` 替换
+4. **调优诊断**
+   - **运行时内存与显存检测 / 清理**：RAM 分段条、Swap、VRAM、`/sys/class/kfd/kfd/proc` 真实 KFD 计算进程与 Top 12 高占用进程表；支持优雅结束本用户非受保护进程、释放引擎显存、`pkexec` 清理页面缓存及安全回刷 Swap
+   - 环境自检（`radiance` / `rad-info` / `rad-tune` / `/dev/kfd` / 选择器 / CPU EPP / `memlock` / `.tune`）
+   - 实时 `/diagnostics` 显存预算拆解分段条、实际可用 KV Tokens 大字读数及中文 `findings` 说明
+   - 一键 `rad-tune` 核函数校准（实时流式日志，写入 `~/.local/share/radiance-home/tune/`，无需 `sudo`）
+   - 内置快速测速与 `localStorage` A/B 对比历史表 + 官方 Dashboard 窗口开关
+5. **接入**
+   - **OpenCode Desktop 一键同步**：安全合并写入 `~/.config/opencode/opencode.json`（自动备份 `.bak-<ts>`），自动从 `/v1/models` 与 `/diagnostics` 读取真实上下文上限、视觉支持与 `reasoning_efforts`
+   - 一键复制模板：Codex Desktop（`~/.codex/config.toml`）、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
+6. **系统托盘常驻 & 单实例**
+   - 托盘图标随状态变色，左键唤起主窗口，右键完整启停菜单；通过 `/proc/<pid>/exe` 精确匹配 `radiance` 与 `radiance-kvmem-server`（避免 Linux `comm` 15 字符截断漏检）
 
-## 运行（AppImage）
+---
 
-```sh
-./radctl_0.1.0_amd64.AppImage
+## 本机实测性能速览（RX 9070 XT 16GB + 15.25GB RAM）
+
+| 模型 / 模式 | 上下文 | 量化 / 精度 | Prefill | Decode | 说明 |
+| --- | ---: | --- | ---: | ---: | --- |
+| **Qwen4-35B-A3B**（标准） | **`128K` (`131,104`)** | `IQ3R-V4` + `i4r` / `f32` | **`5,985 t/s`** | **`329 – 351 t/s`** | `104K` 三针 **3/3**，保留视觉，零 SSD 写入 |
+| **Qwen3.8-27B**（标准） | `70K` (`71,892`) | `IQ3R-V4` + `i4r` / `f16` | `~2,500 t/s` | `110 – 152 t/s` | 纯显存，保留视觉与前缀缓存 |
+| **Qwen3.8-27B**（KVMem） | **`256K` (`262,144`)** | `IQ3R-V4` + `bf16` / `f16` | `~1,919 t/s` | `72 – 122 t/s` | 纯显存 + RAM 分页，25K 针 **100%** |
+
+详细配置与测试数据见：
+- [docs/MODELS.md](docs/MODELS.md) —— Qwen4-35B-A3B 与 Qwen3.8-27B 下载、内存账单与实测
+- [docs/KVMEM.md](docs/KVMEM.md) —— KVMem + Radiance Linux 通用 RDNA4 编译与运行
+- [docs/TUNING.md](docs/TUNING.md) —— `rad-tune`、`draft-hybrid-match` A/B 测试与系统级优化
+
+---
+
+## 快速开始
+
+### 方式一：直接使用 Release AppImage
+
+1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.2.0_amd64.AppImage` 并赋予执行权限：
+   ```bash
+   chmod +x radctl_0.2.0_amd64.AppImage
+   ./radctl_0.2.0_amd64.AppImage
+   ```
+2. 按 [docs/MODELS.md](docs/MODELS.md) 准备模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换路径。
+3. 如需使用 **KVMem 256K 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。
+
+### 方式二：从源码构建
+
+环境依赖：Rust、`node`、`webkit2gtk-4.1`、`libappindicator3`、可选 `kdialog`/`zenity`（文件选择器）。
+
+```bash
+# 前端构建与类型检查
+npm ci && npm run build
+# 若系统未装 npm，可直接调用:
+# ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
+
+# Rust 单元测试
+cd src-tauri && cargo test --lib && cd ..
+
+# 打包 AppImage
+./node_modules/.bin/tauri build --config '{"build":{"beforeBuildCommand":""}}'
 ```
 
-## 从源码构建
-
-```sh
-# 前置：Rust 工具链、Node 18+、Tauri Linux 系统依赖
-# （见 https://v2.tauri.app/start/prerequisites/）
-npm install
-npm run tauri dev      # 开发模式（热重载）
-npm run tauri build    # release 构建 + 出 AppImage
+单卡机器预览多卡 UI：
+```bash
+RADCTL_MOCK_GPUS=2 ./src-tauri/target/release/radctl
 ```
 
-- AppImage 输出：`src-tauri/target/release/bundle/appimage/`
-- 测试：`cd src-tauri && cargo test`（进度日志解析、安全保存管线、托盘映射等共 12 个）
-
-## 架构
-
-- **前端**：React 18 + TypeScript + Tailwind CSS 3（Vite 5 构建）
-- **后端**：Rust（tokio + reqwest/rustls + serde；YAML 用 eemeli/yaml 2.x）
-- **状态机**：`Offline → Starting → Loading → Running → Stopping / Failed`，
-  由后端健康轮询（`/health`）驱动，前端通过事件订阅同步
-
-前后端通过 Tauri IPC 通信：
-
-| 类型 | 名称 | 说明 |
-|---|---|---|
-| command | `server_status` / `health_last` | 拉当前状态 |
-| command | `server_start` / `server_stop` / `server_restart` | 服务控制 |
-| command | `config_load` / `config_check` / `config_save` / `config_backups` / `config_restore` | 配置读写与备份 |
-| command | `dashboard_open` / `dashboard_close` | dashboard 窗口 |
-| event | `server-state` | 状态机变迁 |
-| event | `log-line` | 日志行（level 已归类） |
-| event | `health` | 健康轮询结果（online + 各模型状态） |
-| event | `load-progress` | 加载进度 `{kind, frac, read, total, rate}` |
+---
 
 ## 目录结构
 
+```text
+.
+├── src/                    # React 18 + TypeScript + Tailwind 前端（5 页）
+├── src-tauri/              # Rust + Tauri 2 后端（进程管理、模型库、GPU、诊断、调优、托盘）
+├── configs/                # 脱敏后的 Qwen4 / Qwen3.8 / radctl / OpenCode 配置模板
+├── scripts/                # KVMem + Radiance Linux 编译与启动脚本
+└── docs/                   # 模型指南、KVMem 指南与调优实测记录
 ```
-├── src/                    # 前端
-│   ├── App.tsx             # 外壳：导航 + 顶栏状态条
-│   ├── lib/ipc.ts          # IPC 类型与调用封装
-│   ├── lib/radyaml.ts      # YAML 文档模型（保留注释/键序）
-│   └── pages/
-│       ├── ServicePage.tsx # 服务控制 + 进度 + 日志
-│       ├── ConfigPage.tsx  # 配置编辑（表单/源码）
-│       └── DashboardPage.tsx
-└── src-tauri/src/
-    ├── lib.rs              # 命令注册 + setup
-    ├── server.rs           # 进程管理、状态机、进度解析
-    ├── config.rs           # YAML 加载/校验/安全保存/备份
-    ├── tray.rs             # 系统托盘（状态图标 + 右键菜单）
-    ├── poller.rs           # /health 轮询
-    └── state.rs            # Phase / ServerStatus 等共享类型
-```
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `RADCTL_BIN` | `which radiance` | 指定 `radiance` 可执行文件路径 |
+| `RADCTL_CONFIG` | `~/radiance.yaml` | 指定配置文件路径 |
+| `RADCTL_SETTINGS` | `~/.config/radctl/settings.json` | 指定 `radctl` 设置与预设文件路径 |
+| `RADCTL_MOCK_GPUS` | 未设置 | 模拟多卡数量（如 `2`），用于单卡调试多卡 UI |
 
 ## License
 
-待定（当前默认保留所有权利）。
+按原仓库与依赖协议使用（Radiance / KVMem 均为 Apache-2.0）。

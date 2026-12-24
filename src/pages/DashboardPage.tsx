@@ -4,12 +4,21 @@ import {
   dashboardOpen,
   dashboardOpened,
 } from "../lib/ipc";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export default function DashboardPage({ online }: { online: boolean }) {
   const [opened, setOpened] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // 外部关掉窗口时同步状态
+  const sync = async () => {
+    setOpened(await dashboardOpened().catch(() => false));
+  };
+
+  useEffect(() => {
+    sync();
+  }, []);
 
   const open = async () => {
     setBusy(true);
@@ -34,11 +43,6 @@ export default function DashboardPage({ online }: { online: boolean }) {
     } finally {
       setBusy(false);
     }
-  };
-
-  // 外部关掉窗口时同步状态
-  const sync = async () => {
-    setOpened(await dashboardOpened().catch(() => false));
   };
 
   return (

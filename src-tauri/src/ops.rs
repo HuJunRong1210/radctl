@@ -1,0 +1,1035 @@
+//! 诊断、实时状态快照、rad-tune 调优执行、内置测速与 OpenCode 一键接入。
+
+use crate::models::find_tool;
+use crate::server::{now_ms, ServerManager};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command as TCommand;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SystemSnapshot {
+    pub mem_total: u64,
+    pub mem_available: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub cpu_governor: Option<String>,
+    pub cpu_epp: Option<String>,
+    pub memlock_bytes: Option<u64>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct EnvCheckItem {
+    pub key: String,
+    pub label: String,
+    pub ok: bool,
+    pub value: String,
+    pub hint: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct VramSegment {
+    pub label: String,
+    pub bytes: u64,
+    pub color: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct VramBudgetSummary {
+    pub total_bytes: u64,
+    pub kv_tokens: Option<u64>,
+    pub kv_bytes: u64,
+    pub weights_bytes: u64,
+    pub segments: Vec<VramSegment>,
+    pub raw_text: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct RuntimeDiagnostics {
+    pub online: bool,
+    pub vram: Option<VramBudgetSummary>,
+    pub kv_value: Option<String>,
+    pub findings: serde_json::Value,
+    pub fleet: serde_json::Value,
+    pub models: serde_json::Value,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BenchResult {
+    pub id: String,
+    pub timestamp: i64,
+    pub model: String,
+    pub finish_reason: String,
+    pub prompt_tokens: u64,
+    pub predicted_n: u64,
+    pub ttft_ms: f64,
+    pub prefill_tps: f64,
+    pub decode_tps: f64,
+    pub draft_n: u64,
+    pub draft_n_accepted: u64,
+    pub total_ms: f64,
+    pub preview: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct TuneStatus {
+    pub home_dir: String,
+    pub files: Vec<String>,
+    pub total_rows: usize,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ProcMemInfo {
+    pub pid: u32,
+    pub uid: u32,
+    pub name: String,
+    pub cmdline: String,
+    pub rss_bytes: u64,
+    pub holds_kfd: bool,
+    pub is_engine: bool,
+    pub protected: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MemoryReport {
+    pub mem_total: u64,
+    pub mem_free: u64,
+    pub mem_available: u64,
+    pub mem_used: u64,
+    pub buffers: u64,
+    pub cached: u64,
+    pub sreclaimable: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub kfd_pids: Vec<u32>,
+    pub top_procs: Vec<ProcMemInfo>,
+    pub gpus: Vec<crate::models::GpuInfo>,
+    pub has_pkexec: bool,
+}
+
+fn is_protected_proc(name: &str) -> bool {
+    matches!(
+        name,
+        "systemd"
+            | "kwin_wayland"
+            | "kwin_x11"
+            | "plasmashell"
+            | "Xorg"
+            | "Xwayland"
+            | "dbus-daemon"
+            | "dbus-broker"
+            | "pipewire"
+            | "wireplumber"
+            | "sddm"
+            | "radctl"
+            | "WebKitWebProces"
+            | "WebKitNetworkPr"
+    )
+}
+
+fn read_kfd_pids() -> Vec<u32> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/kfd/kfd/proc") else {
+        return out;
+    };
+    for e in entries.flatten() {
+        if let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() {
+            out.push(pid);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn read_proc_uid(pid: u32) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().next()?.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn read_proc_rss_bytes(pid: u32) -> u64 {
+    let Ok(statm) = std::fs::read_to_string(format!("/proc/{pid}/statm")) else {
+        return 0;
+    };
+    let pages = statm
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    pages * 4096
+}
+
+pub fn inspect_memory() -> MemoryReport {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut mem_total = 0u64;
+    let mut mem_free = 0u64;
+    let mut mem_available = 0u64;
+    let mut buffers = 0u64;
+    let mut cached = 0u64;
+    let mut sreclaimable = 0u64;
+    let mut swap_total = 0u64;
+    let mut swap_free = 0u64;
+    for line in meminfo.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(k) = parts.next() else { continue };
+        let Some(v) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let b = v * 1024;
+        match k {
+            "MemTotal:" => mem_total = b,
+            "MemFree:" => mem_free = b,
+            "MemAvailable:" => mem_available = b,
+            "Buffers:" => buffers = b,
+            "Cached:" => cached = b,
+            "SReclaimable:" => sreclaimable = b,
+            "SwapTotal:" => swap_total = b,
+            "SwapFree:" => swap_free = b,
+            _ => {}
+        }
+    }
+
+    let kfd_pids = read_kfd_pids();
+    let kfd_set: std::collections::HashSet<u32> = kfd_pids.iter().copied().collect();
+    let my_uid = unsafe { libc::getuid() };
+    let my_pid = std::process::id();
+
+    let mut procs = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for e in entries.flatten() {
+            let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let rss_bytes = read_proc_rss_bytes(pid);
+            let holds_kfd = kfd_set.contains(&pid);
+            if rss_bytes < 32 * 1024 * 1024 && !holds_kfd {
+                continue;
+            }
+            let uid = read_proc_uid(pid).unwrap_or(0);
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let exe_name = std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                .unwrap_or_default();
+            let clean_exe = exe_name.strip_suffix(" (deleted)").unwrap_or(&exe_name);
+            let is_engine = matches!(clean_exe, "radiance" | "radiance-kvmem-server");
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+                .ok()
+                .map(|b| {
+                    String::from_utf8_lossy(&b)
+                        .replace('\0', " ")
+                        .trim()
+                        .chars()
+                        .take(120)
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            let protected = pid <= 1
+                || pid == my_pid
+                || uid != my_uid
+                || is_protected_proc(&name);
+            procs.push(ProcMemInfo {
+                pid,
+                uid,
+                name: if clean_exe.is_empty() { name } else { clean_exe.to_string() },
+                cmdline,
+                rss_bytes,
+                holds_kfd,
+                is_engine,
+                protected,
+            });
+        }
+    }
+    procs.sort_by(|a, b| {
+        (b.holds_kfd, b.is_engine, b.rss_bytes).cmp(&(a.holds_kfd, a.is_engine, a.rss_bytes))
+    });
+    procs.truncate(12);
+
+    MemoryReport {
+        mem_total,
+        mem_free,
+        mem_available,
+        mem_used: mem_total.saturating_sub(mem_available),
+        buffers,
+        cached,
+        sreclaimable,
+        swap_total,
+        swap_used: swap_total.saturating_sub(swap_free),
+        kfd_pids,
+        top_procs: procs,
+        gpus: crate::models::detect_gpus(),
+        has_pkexec: find_tool("pkexec").is_some(),
+    }
+}
+
+pub async fn terminate_user_process(pid: u32) -> Result<String, String> {
+    if pid <= 1 || pid == std::process::id() {
+        return Err("拒绝结束系统关键进程或 radctl 自身".into());
+    }
+    let my_uid = unsafe { libc::getuid() };
+    let uid = read_proc_uid(pid).ok_or_else(|| format!("进程 {pid} 不存在"))?;
+    if uid != my_uid {
+        return Err(format!("拒绝结束其他用户的进程 (pid {pid})"));
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if is_protected_proc(&comm) {
+        return Err(format!("进程 {comm} ({pid}) 属于受保护桌面/系统组件，已阻止结束"));
+    }
+    let rc = unsafe { libc::kill(pid as i32, 15) };
+    if rc != 0 {
+        return Err(format!("向 pid {pid} 发送 SIGTERM 失败"));
+    }
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return Ok(format!("已优雅结束进程 {comm} (pid {pid})"));
+        }
+    }
+    Ok(format!("已向 {comm} (pid {pid}) 发送 SIGTERM，等待退出中"))
+}
+
+pub async fn drop_page_caches() -> Result<String, String> {
+    let pkexec = find_tool("pkexec")
+        .ok_or_else(|| "未找到 pkexec，请在终端执行: sync && echo 3 | sudo tee /proc/sys/vm/drop_caches".to_string())?;
+    let out = TCommand::new(pkexec)
+        .args(["sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"])
+        .output()
+        .await
+        .map_err(|e| format!("执行 pkexec 失败: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "用户取消了授权或清理失败".into()
+        } else {
+            err
+        });
+    }
+    Ok("已清空系统页面缓存（drop_caches=3）".into())
+}
+
+pub async fn flush_swap_safe() -> Result<String, String> {
+    let rep = inspect_memory();
+    let safety = 2 * 1024 * 1024 * 1024u64;
+    if rep.swap_used == 0 {
+        return Ok("当前未使用 Swap，无需回刷".into());
+    }
+    if rep.mem_available <= rep.swap_used.saturating_add(safety) {
+        return Err(format!(
+            "可用内存不足以安全回刷 Swap（可用 {:.1} GiB，Swap 已用 {:.1} GiB，需至少多出 2 GiB 余量）",
+            rep.mem_available as f64 / 1073741824.0,
+            rep.swap_used as f64 / 1073741824.0
+        ));
+    }
+    let pkexec = find_tool("pkexec")
+        .ok_or_else(|| "未找到 pkexec，请在终端执行: sudo swapoff -a && sudo swapon -a".to_string())?;
+    let out = TCommand::new(pkexec)
+        .args(["sh", "-c", "swapoff -a && swapon -a"])
+        .output()
+        .await
+        .map_err(|e| format!("执行 pkexec 失败: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "用户取消了授权或 Swap 回刷失败".into()
+        } else {
+            err
+        });
+    }
+    Ok("已完成 Swap 回刷，内存页已回到物理 RAM".into())
+}
+
+fn read_first_line(p: &str) -> Option<String> {
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+}
+
+pub fn system_snapshot() -> SystemSnapshot {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut mem_total = 0u64;
+    let mut mem_available = 0u64;
+    let mut swap_total = 0u64;
+    let mut swap_free = 0u64;
+    for line in meminfo.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(k) = parts.next() else { continue };
+        let Some(v) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let bytes = v * 1024;
+        match k {
+            "MemTotal:" => mem_total = bytes,
+            "MemAvailable:" => mem_available = bytes,
+            "SwapTotal:" => swap_total = bytes,
+            "SwapFree:" => swap_free = bytes,
+            _ => {}
+        }
+    }
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let memlock_bytes = unsafe {
+        if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) == 0 && lim.rlim_cur != libc::RLIM_INFINITY
+        {
+            Some(lim.rlim_cur)
+        } else {
+            None
+        }
+    };
+    SystemSnapshot {
+        mem_total,
+        mem_available,
+        swap_total,
+        swap_used: swap_total.saturating_sub(swap_free),
+        cpu_governor: read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+        cpu_epp: read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference"),
+        memlock_bytes,
+    }
+}
+
+pub fn user_radiance_home() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".local/share/radiance-home")
+}
+
+pub fn tune_status() -> TuneStatus {
+    let mut files = Vec::new();
+    let mut total_rows = 0usize;
+    let home = user_radiance_home();
+    for dir in [home.join("tune"), PathBuf::from("/usr/share/radiance/tune")] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("tune") {
+                if let Ok(txt) = std::fs::read_to_string(&p) {
+                    let rows = txt
+                        .lines()
+                        .filter(|l| {
+                            let t = l.trim();
+                            !t.is_empty() && !t.starts_with('#')
+                        })
+                        .count();
+                    total_rows += rows;
+                }
+                files.push(p.display().to_string());
+            }
+        }
+    }
+    TuneStatus {
+        home_dir: home.display().to_string(),
+        files,
+        total_rows,
+    }
+}
+
+pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
+    let snap = system_snapshot();
+    let tune = tune_status();
+    let kfd_ok = Path::new("/dev/kfd").exists();
+    let rad_info = find_tool("rad-info");
+    let rad_tune = find_tool("rad-tune");
+    let kdialog = find_tool("kdialog").or_else(|| find_tool("zenity"));
+
+    vec![
+        EnvCheckItem {
+            key: "radiance".into(),
+            label: "radiance 主程序".into(),
+            ok: Path::new(bin).exists(),
+            value: bin.to_string(),
+            hint: if Path::new(bin).exists() { None } else { Some("请安装 radiance-inference 或设置 RADCTL_BIN".into()) },
+        },
+        EnvCheckItem {
+            key: "rad-info".into(),
+            label: "rad-info 元信息工具".into(),
+            ok: rad_info.is_some(),
+            value: rad_info.unwrap_or_else(|| "未找到".into()),
+            hint: None,
+        },
+        EnvCheckItem {
+            key: "rad-tune".into(),
+            label: "rad-tune 调优工具".into(),
+            ok: rad_tune.is_some(),
+            value: rad_tune.unwrap_or_else(|| "未找到".into()),
+            hint: None,
+        },
+        EnvCheckItem {
+            key: "kfd".into(),
+            label: "AMD 计算设备 /dev/kfd".into(),
+            ok: kfd_ok,
+            value: if kfd_ok { "已就绪".into() } else { "缺失".into() },
+            hint: if kfd_ok { None } else { Some("检查 amdgpu 内核驱动与 ROCm 运行时".into()) },
+        },
+        EnvCheckItem {
+            key: "picker".into(),
+            label: "原生文件选择器".into(),
+            ok: kdialog.is_some(),
+            value: kdialog.unwrap_or_else(|| "未找到（仍可目录扫描）".into()),
+            hint: None,
+        },
+        EnvCheckItem {
+            key: "cpu-epp".into(),
+            label: "CPU 调频偏好 (EPP)".into(),
+            ok: snap.cpu_epp.as_deref() == Some("performance"),
+            value: snap
+                .cpu_epp
+                .clone()
+                .unwrap_or_else(|| snap.cpu_governor.clone().unwrap_or_else(|| "未知".into())),
+            hint: if snap.cpu_epp.as_deref() == Some("performance") {
+                None
+            } else {
+                Some("echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference".into())
+            },
+        },
+        EnvCheckItem {
+            key: "memlock".into(),
+            label: "memlock 限制".into(),
+            ok: snap.memlock_bytes.is_none(),
+            value: match snap.memlock_bytes {
+                None => "unlimited".into(),
+                Some(b) => format!("{:.1} MiB", b as f64 / 1048576.0),
+            },
+            hint: snap
+                .memlock_bytes
+                .map(|_| "较低的 memlock 限制可能影响锁定内存页，可在 limits.d 或 systemd 中放开".into()),
+        },
+        EnvCheckItem {
+            key: "tune".into(),
+            label: "rad-tune 调优缓存".into(),
+            ok: tune.total_rows > 0,
+            value: if tune.total_rows > 0 {
+                format!("{} 组 ({} 文件)", tune.total_rows, tune.files.len())
+            } else {
+                "尚未调优".into()
+            },
+            hint: if tune.total_rows > 0 {
+                None
+            } else {
+                Some("运行一键 rad-tune 可针对本机 gfx 架构选出最快核函数".into())
+            },
+        },
+    ]
+}
+
+fn parse_size_bytes(s: &str) -> Option<u64> {
+    let mut parts = s.trim().split_whitespace();
+    let num: f64 = parts.next()?.parse().ok()?;
+    let unit = parts.next()?.to_ascii_uppercase();
+    let mult = match unit.as_str() {
+        "B" => 1.0,
+        "KIB" => 1024.0,
+        "MIB" => 1024.0 * 1024.0,
+        "GIB" => 1024.0 * 1024.0 * 1024.0,
+        "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        _ => return None,
+    };
+    Some((num * mult) as u64)
+}
+
+fn parse_vram_label(raw: &str, label: &str) -> Option<u64> {
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(label) {
+            let trimmed = rest.trim();
+            let mut ws = trimmed.split_whitespace();
+            if let (Some(n), Some(u)) = (ws.next(), ws.next()) {
+                return parse_size_bytes(&format!("{n} {u}"));
+            }
+        }
+    }
+    None
+}
+
+fn parse_kv_tokens(s: &str) -> Option<u64> {
+    let lower = s.to_ascii_lowercase();
+    let idx = lower.find(" tokens")?;
+    let prefix = lower[..idx].trim();
+    prefix.split_whitespace().last()?.replace(',', "").parse().ok()
+}
+
+pub fn parse_vram_budget(raw: &str, kv_value: Option<&str>) -> VramBudgetSummary {
+    let total_bytes = parse_vram_label(raw, "card total").unwrap_or(0);
+    let held = parse_vram_label(raw, "already held").unwrap_or(0);
+    let arena = parse_vram_label(raw, "activation arena").unwrap_or(0);
+    let staging = parse_vram_label(raw, "step staging").unwrap_or(0);
+    let queues = parse_vram_label(raw, "hardware queues").unwrap_or(0);
+    let drift = parse_vram_label(raw, "driver drift").unwrap_or(0);
+    let weights_bytes = parse_vram_label(raw, "vram_weights")
+        .or_else(|| parse_vram_label(raw, "static weights"))
+        .unwrap_or(0);
+    let kv_bytes = parse_vram_label(raw, "vram_kv")
+        .or_else(|| parse_vram_label(raw, "kv cache"))
+        .unwrap_or(0);
+    let unclaimed = parse_vram_label(raw, "unclaimed").unwrap_or(0);
+    let kv_tokens = kv_value.and_then(parse_kv_tokens);
+
+    let mut segments = Vec::new();
+    for (label, bytes, color) in [
+        ("静态权重", weights_bytes, "#4f8cff"),
+        ("KV 缓存", kv_bytes, "#34d399"),
+        ("激活缓冲", arena, "#f59e0b"),
+        ("桌面/驱动已占", held, "#f87171"),
+        ("队列/staging", staging + queues + drift, "#a78bfa"),
+        ("预留/空闲", unclaimed, "#334155"),
+    ] {
+        if bytes > 0 {
+            segments.push(VramSegment {
+                label: label.into(),
+                bytes,
+                color: color.into(),
+            });
+        }
+    }
+
+    VramBudgetSummary {
+        total_bytes,
+        kv_tokens,
+        kv_bytes,
+        weights_bytes,
+        segments,
+        raw_text: raw.to_string(),
+    }
+}
+
+fn base_url_from(mgr: &ServerManager) -> String {
+    let h = mgr.health_url();
+    h.strip_suffix("/health").unwrap_or(&h).to_string()
+}
+
+pub async fn fetch_runtime_diagnostics(mgr: &ServerManager) -> RuntimeDiagnostics {
+    let base = base_url_from(mgr);
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    else {
+        return RuntimeDiagnostics {
+            online: false,
+            vram: None,
+            kv_value: None,
+            findings: serde_json::json!([]),
+            fleet: serde_json::Value::Null,
+            models: serde_json::Value::Null,
+        };
+    };
+
+    let diag = client
+        .get(format!("{base}/diagnostics"))
+        .send()
+        .await
+        .ok()
+        .filter(|r| r.status().is_success());
+    let Some(resp) = diag else {
+        return RuntimeDiagnostics {
+            online: false,
+            vram: None,
+            kv_value: None,
+            findings: serde_json::json!([]),
+            fleet: serde_json::Value::Null,
+            models: serde_json::Value::Null,
+        };
+    };
+    let djson: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+    let fleet_json: serde_json::Value = match client.get(format!("{base}/admin/fleet")).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
+        _ => serde_json::Value::Null,
+    };
+    let models_json: serde_json::Value = match client.get(format!("{base}/v1/models")).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
+        _ => serde_json::Value::Null,
+    };
+
+    let mut vram_why = None::<String>;
+    let mut kv_value = None::<String>;
+    if let Some(arr) = djson.get("derived").and_then(|v| v.as_array()) {
+        for item in arr {
+            match item.get("topic").and_then(|t| t.as_str()) {
+                Some("vram split") => {
+                    vram_why = item.get("why").and_then(|w| w.as_str()).map(String::from);
+                }
+                Some("kv cache") => {
+                    kv_value = item.get("value").and_then(|v| v.as_str()).map(String::from);
+                }
+                _ => {}
+            }
+        }
+    }
+    let vram = vram_why.as_deref().map(|raw| parse_vram_budget(raw, kv_value.as_deref()));
+    let findings = djson
+        .get("findings")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+
+    RuntimeDiagnostics {
+        online: true,
+        vram,
+        kv_value,
+        findings,
+        fleet: fleet_json,
+        models: models_json,
+    }
+}
+
+/// 确保用户可写的 `~/.local/share/radiance-home` 存在并软链系统资源。
+pub fn ensure_user_radiance_home() -> Result<PathBuf, String> {
+    let dir = user_radiance_home();
+    std::fs::create_dir_all(dir.join("tune"))
+        .map_err(|e| format!("创建 {} 失败: {e}", dir.display()))?;
+    let sys = Path::new("/usr/share/radiance");
+    if sys.is_dir() {
+        let entries = std::fs::read_dir(sys).map_err(|e| format!("读取 /usr/share/radiance 失败: {e}"))?;
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if name == "tune" {
+                continue;
+            }
+            let dst = dir.join(&name);
+            if !dst.exists() {
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(e.path(), &dst);
+            }
+        }
+    }
+    Ok(dir)
+}
+
+static TUNE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct TuneGuard;
+impl Drop for TuneGuard {
+    fn drop(&mut self) {
+        TUNE_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+pub async fn run_rad_tune(
+    app: AppHandle,
+    mgr: Arc<ServerManager>,
+    model_path: String,
+    max_ctx: u64,
+    max_tok: u64,
+    kv_dtype: String,
+) -> Result<TuneStatus, String> {
+    if TUNE_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("已有 rad-tune 任务正在运行，请等待完成".into());
+    }
+    let _guard = TuneGuard;
+
+    let tune_bin = find_tool("rad-tune").ok_or_else(|| "未找到 rad-tune".to_string())?;
+    if !Path::new(&model_path).exists() {
+        return Err(format!("模型文件不存在: {model_path}"));
+    }
+
+    // 停掉正在运行的 radiance 以释放显存
+    let _ = app.emit(
+        "tune-log",
+        serde_json::json!({ "t": now_ms(), "text": "正在停止 radiance 以释放显存…" }),
+    );
+    let _ = mgr.stop(app.clone()).await;
+
+    let home = ensure_user_radiance_home()?;
+    // rad-tune 的 --kv-cache-dtype 当前支持 bf16 或 i8
+    let eff_kv = if kv_dtype == "bf16" { "bf16" } else { "i8" };
+    let args = vec![
+        "--home".to_string(),
+        home.display().to_string(),
+        "-m".to_string(),
+        model_path,
+        "--max-tok".to_string(),
+        max_tok.to_string(),
+        "--max-seqs".to_string(),
+        "1".to_string(),
+        "--max-ctx".to_string(),
+        max_ctx.to_string(),
+        "--kv-cache-dtype".to_string(),
+        eff_kv.to_string(),
+        "--num-speculative-tokens".to_string(),
+        "auto".to_string(),
+    ];
+    let _ = app.emit(
+        "tune-log",
+        serde_json::json!({ "t": now_ms(), "text": format!("$ {tune_bin} {}", args.join(" ")) }),
+    );
+
+    let mut child = TCommand::new(&tune_bin)
+        .args(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动 rad-tune 失败: {e}"))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let app1 = app.clone();
+    let t1 = stdout.map(|s| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(s).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = app1.emit("tune-log", serde_json::json!({ "t": now_ms(), "text": line }));
+            }
+        })
+    });
+    let app2 = app.clone();
+    let t2 = stderr.map(|s| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(s).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = app2.emit("tune-log", serde_json::json!({ "t": now_ms(), "text": line }));
+            }
+        })
+    });
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("等待 rad-tune 结束失败: {e}"))?;
+    if let Some(h) = t1 {
+        let _ = h.await;
+    }
+    if let Some(h) = t2 {
+        let _ = h.await;
+    }
+
+    let ok = status.success();
+    let st = tune_status();
+    let _ = app.emit(
+        "tune-done",
+        serde_json::json!({ "ok": ok, "exit_code": status.code().unwrap_or(-1), "status": st }),
+    );
+    if !ok {
+        return Err(format!("rad-tune 失败 (exit {})", status.code().unwrap_or(-1)));
+    }
+    Ok(st)
+}
+
+pub async fn run_quick_bench(
+    mgr: &ServerManager,
+    model_id: String,
+    prompt: String,
+    max_tokens: u64,
+    temperature: f64,
+) -> Result<BenchResult, String> {
+    let base = base_url_from(mgr);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let body = serde_json::json!({
+        "model": model_id,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    });
+    let resp = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {text}"));
+    }
+    let j: serde_json::Value = resp.json().await.map_err(|e| format!("解析响应失败: {e}"))?;
+    let timings = j.get("timings").unwrap_or(&serde_json::Value::Null);
+    let usage = j.get("usage").unwrap_or(&serde_json::Value::Null);
+    let choice = j
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .unwrap_or(&serde_json::Value::Null);
+    let content = choice
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let reasoning = choice
+        .get("message")
+        .and_then(|m| m.get("reasoning_content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
+    let preview = if !content.trim().is_empty() {
+        content.chars().take(120).collect()
+    } else {
+        format!("[思考] {}", reasoning.chars().take(100).collect::<String>())
+    };
+
+    Ok(BenchResult {
+        id: j.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+        timestamp: now_ms(),
+        model: model_id,
+        finish_reason: choice
+            .get("finish_reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into(),
+        prompt_tokens: usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        predicted_n: timings
+            .get("predicted_n")
+            .or_else(|| usage.get("completion_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        ttft_ms: timings.get("ttft_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        prefill_tps: timings
+            .get("prompt_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        decode_tps: timings
+            .get("predicted_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        draft_n: timings.get("draft_n").and_then(|v| v.as_u64()).unwrap_or(0),
+        draft_n_accepted: timings
+            .get("draft_n_accepted")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        total_ms: timings.get("total_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        preview,
+    })
+}
+
+pub fn sync_opencode_config(
+    mgr: &ServerManager,
+    model_id: &str,
+    display_name: &str,
+    context_limit: u64,
+    output_limit: u64,
+    has_image: bool,
+    reasoning_efforts: Vec<String>,
+) -> Result<String, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let path = PathBuf::from(home).join(".config/opencode/opencode.json");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建 OpenCode 配置目录失败: {e}"))?;
+    }
+
+    let mut root: serde_json::Value = if path.exists() {
+        let txt = std::fs::read_to_string(&path).map_err(|e| format!("读取 opencode.json 失败: {e}"))?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let bak = path.with_extension(format!("json.bak-{ts}"));
+        let _ = std::fs::copy(&path, &bak);
+        serde_json::from_str(&txt).unwrap_or_else(|_| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+
+    if !root.is_object() {
+        root = serde_json::json!({});
+    }
+    let obj = root.as_object_mut().unwrap();
+    obj.entry("$schema")
+        .or_insert_with(|| serde_json::json!("https://opencode.ai/config.json"));
+
+    let base_url = format!("{}/v1", base_url_from(mgr));
+    let mut input_mods = vec!["text"];
+    if has_image {
+        input_mods.push("image");
+    }
+    let mut caps = serde_json::json!({
+        "tools": true,
+        "input": input_mods,
+        "output": ["text"],
+    });
+    if !reasoning_efforts.is_empty() {
+        caps["reasoning"] = serde_json::json!({
+            "supported": true,
+            "effort": reasoning_efforts,
+        });
+    }
+
+    let providers = obj
+        .entry("providers")
+        .or_insert_with(|| serde_json::json!({}));
+    if !providers.is_object() {
+        *providers = serde_json::json!({});
+    }
+    let pmap = providers.as_object_mut().unwrap();
+    let rad = pmap
+        .entry("radiance")
+        .or_insert_with(|| serde_json::json!({}));
+    if !rad.is_object() {
+        *rad = serde_json::json!({});
+    }
+    let rm = rad.as_object_mut().unwrap();
+    rm.insert("name".into(), serde_json::json!("Radiance (Local)"));
+    rm.insert(
+        "package".into(),
+        serde_json::json!("@opencode/ai/providers/openai-compatible"),
+    );
+    rm.insert(
+        "settings".into(),
+        serde_json::json!({ "baseURL": base_url, "apiKey": "local" }),
+    );
+    let models = rm.entry("models").or_insert_with(|| serde_json::json!({}));
+    if !models.is_object() {
+        *models = serde_json::json!({});
+    }
+    models.as_object_mut().unwrap().insert(
+        model_id.to_string(),
+        serde_json::json!({
+            "name": display_name,
+            "limit": {
+                "context": context_limit,
+                "output": output_limit,
+            },
+            "capabilities": caps,
+        }),
+    );
+
+    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, out).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("覆盖 opencode.json 失败: {e}")
+    })?;
+    Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_vram_budget_extracts_segments_and_tokens() {
+        let raw = "\
+  card total          15.92 GiB
+  already held         1.65 GiB   measured
+  driver drift        16.00 MiB
+  activation arena   594.14 MiB
+  step staging        83.70 MiB
+  hardware queues    266.08 MiB
+  vram_weights        11.95 GiB
+  vram_kv              1.29 GiB
+  unclaimed           96.91 MiB
+";
+        let sum = parse_vram_budget(raw, Some("1.29 GiB a card: 71892 tokens, 0.9 sessions at 81920"));
+        assert_eq!(sum.kv_tokens, Some(71892));
+        assert!(sum.total_bytes > 15_000_000_000);
+        assert!(sum.weights_bytes > 11_000_000_000);
+        assert!(sum.kv_bytes > 1_200_000_000);
+        assert_eq!(sum.segments.len(), 6);
+    }
+}

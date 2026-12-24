@@ -33,6 +33,7 @@ pub struct ServerStatus {
     pub error: Option<String>,
     pub started_at: Option<f64>,
     pub address: String,
+    pub engine_mode: String,
 }
 
 /// /health 探测结果（keyless 端点）。

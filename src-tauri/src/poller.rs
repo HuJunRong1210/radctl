@@ -7,7 +7,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 pub fn start(app: AppHandle, mgr: Arc<ServerManager>) {
-    let url = mgr.health_url();
     tauri::async_runtime::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
@@ -17,6 +16,7 @@ pub fn start(app: AppHandle, mgr: Arc<ServerManager>) {
             Err(_) => return,
         };
         loop {
+            let url = mgr.health_url();
             let (payload, online) = match client.get(&url).send().await {
                 Ok(r) if r.status().is_success() => {
                     let v = r.json::<serde_json::Value>().await.ok();
@@ -45,6 +45,7 @@ pub fn start(app: AppHandle, mgr: Arc<ServerManager>) {
                 ),
             };
             mgr.set_health(payload.clone());
+            mgr.sync_external_health(&app, online);
             let _ = app.emit("health", payload);
             tokio::time::sleep(Duration::from_secs(if online { 1 } else { 10 })).await;
         }

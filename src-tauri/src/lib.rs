@@ -8,6 +8,8 @@ use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, Url as TUrl};
 
 mod config;
+mod models;
+mod ops;
 mod poller;
 mod server;
 mod state;
@@ -74,15 +76,18 @@ async fn config_check(state: tauri::State<'_, AppInner>) -> Result<CheckResult, 
 
 #[tauri::command]
 async fn config_save(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppInner>,
     yaml: String,
 ) -> Result<ConfigLoad, String> {
-    config::save(
+    let loaded = config::save(
         &state.mgr.binary_path(),
         Path::new(state.mgr.config_path()),
         &yaml,
     )
-    .await
+    .await?;
+    state.mgr.reload_address(&app);
+    Ok(loaded)
 }
 
 #[tauri::command]
@@ -92,15 +97,18 @@ fn config_backups(state: tauri::State<'_, AppInner>) -> Vec<BackupInfo> {
 
 #[tauri::command]
 async fn config_restore(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppInner>,
     path: String,
 ) -> Result<ConfigLoad, String> {
-    config::restore(
+    let loaded = config::restore(
         &state.mgr.binary_path(),
         Path::new(state.mgr.config_path()),
         &path,
     )
-    .await
+    .await?;
+    state.mgr.reload_address(&app);
+    Ok(loaded)
 }
 
 // ---------- Dashboard 嵌入窗口 ----------
@@ -144,6 +152,168 @@ fn dashboard_opened(app: tauri::AppHandle) -> bool {
     app.get_webview_window("dashboard").is_some()
 }
 
+// ---------- 设置、模型库与 GPU ----------
+
+#[tauri::command]
+fn settings_load() -> models::RadctlSettings {
+    models::load_settings()
+}
+
+#[tauri::command]
+fn settings_save(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppInner>,
+    settings: models::RadctlSettings,
+) -> Result<(), String> {
+    models::save_settings(&settings)?;
+    state.mgr.reload_address(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn engine_switch_mode(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppInner>,
+    mode: String,
+    restart: bool,
+) -> Result<ServerStatus, String> {
+    let norm = if mode == "kvmem" { "kvmem" } else { "standard" };
+    let mut settings = models::load_settings();
+    settings.engine_mode = norm.to_string();
+    models::save_settings(&settings)?;
+
+    if restart {
+        let _ = state.mgr.stop(app.clone()).await;
+        state.mgr.reload_address(&app);
+        state.mgr.start(app).await
+    } else {
+        state.mgr.reload_address(&app);
+        Ok(state.mgr.status())
+    }
+}
+
+#[tauri::command]
+async fn models_scan(dirs: Option<Vec<String>>) -> Result<Vec<models::RadModelInfo>, String> {
+    let list = dirs.unwrap_or_else(|| models::load_settings().scan_dirs);
+    tauri::async_runtime::spawn_blocking(move || models::scan_models(&list))
+        .await
+        .map_err(|e| format!("扫描模型失败: {e}"))
+}
+
+#[tauri::command]
+async fn model_inspect(path: String) -> Result<models::RadModelInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || models::inspect_rad(Path::new(&path)))
+        .await
+        .map_err(|e| format!("读取模型信息失败: {e}"))
+}
+
+#[tauri::command]
+async fn model_pick_file(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || models::pick_rad_file(initial_dir.as_deref()))
+        .await
+        .map_err(|e| format!("选择文件失败: {e}"))?
+}
+
+#[tauri::command]
+async fn model_pick_dir(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || models::pick_directory(initial_dir.as_deref()))
+        .await
+        .map_err(|e| format!("选择目录失败: {e}"))?
+}
+
+#[tauri::command]
+fn gpu_list() -> Vec<models::GpuInfo> {
+    models::detect_gpus()
+}
+
+// ---------- 诊断、调优、测速与客户端接入 ----------
+
+#[tauri::command]
+fn system_snapshot() -> ops::SystemSnapshot {
+    ops::system_snapshot()
+}
+
+#[tauri::command]
+fn memory_inspect() -> ops::MemoryReport {
+    ops::inspect_memory()
+}
+
+#[tauri::command]
+async fn process_stop_graceful(pid: u32) -> Result<String, String> {
+    ops::terminate_user_process(pid).await
+}
+
+#[tauri::command]
+async fn memory_drop_caches() -> Result<String, String> {
+    ops::drop_page_caches().await
+}
+
+#[tauri::command]
+async fn memory_flush_swap() -> Result<String, String> {
+    ops::flush_swap_safe().await
+}
+
+#[tauri::command]
+fn env_check(state: tauri::State<'_, AppInner>) -> Vec<ops::EnvCheckItem> {
+    ops::check_environment(&state.mgr.binary_path())
+}
+
+#[tauri::command]
+async fn runtime_diagnostics(
+    state: tauri::State<'_, AppInner>,
+) -> Result<ops::RuntimeDiagnostics, String> {
+    Ok(ops::fetch_runtime_diagnostics(&state.mgr).await)
+}
+
+#[tauri::command]
+fn tune_status() -> ops::TuneStatus {
+    ops::tune_status()
+}
+
+#[tauri::command]
+async fn tune_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppInner>,
+    model_path: String,
+    max_ctx: u64,
+    max_tok: u64,
+    kv_dtype: String,
+) -> Result<ops::TuneStatus, String> {
+    ops::run_rad_tune(app, state.mgr.clone(), model_path, max_ctx, max_tok, kv_dtype).await
+}
+
+#[tauri::command]
+async fn bench_run(
+    state: tauri::State<'_, AppInner>,
+    model_id: String,
+    prompt: String,
+    max_tokens: u64,
+    temperature: f64,
+) -> Result<ops::BenchResult, String> {
+    ops::run_quick_bench(&state.mgr, model_id, prompt, max_tokens, temperature).await
+}
+
+#[tauri::command]
+fn opencode_sync(
+    state: tauri::State<'_, AppInner>,
+    model_id: String,
+    display_name: String,
+    context_limit: u64,
+    output_limit: u64,
+    has_image: bool,
+    reasoning_efforts: Vec<String>,
+) -> Result<String, String> {
+    ops::sync_opencode_config(
+        &state.mgr,
+        &model_id,
+        &display_name,
+        context_limit,
+        output_limit,
+        has_image,
+        reasoning_efforts,
+    )
+}
+
 pub fn run() {
     let mgr = ServerManager::new(
         config::radiance_bin(),
@@ -182,7 +352,26 @@ pub fn run() {
             config_restore,
             dashboard_open,
             dashboard_close,
-            dashboard_opened
+            dashboard_opened,
+            settings_load,
+            settings_save,
+            engine_switch_mode,
+            models_scan,
+            model_inspect,
+            model_pick_file,
+            model_pick_dir,
+            gpu_list,
+            system_snapshot,
+            memory_inspect,
+            process_stop_graceful,
+            memory_drop_caches,
+            memory_flush_swap,
+            env_check,
+            runtime_diagnostics,
+            tune_status,
+            tune_run,
+            bench_run,
+            opencode_sync
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

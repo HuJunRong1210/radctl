@@ -19,6 +19,7 @@ export interface FieldSpec {
 export const SERVER_FIELDS: FieldSpec[] = [
   { key: "host", label: "监听地址 host", kind: "text", hint: "127.0.0.1 仅本机 / 0.0.0.0 所有网卡" },
   { key: "port", label: "端口 port", kind: "number" },
+  { key: "radiance-home", label: "核函数/调优目录 radiance-home", kind: "text", optional: true, hint: "可多个用 : 分隔，首个优先" },
   { key: "log", label: "日志级别 log", kind: "select", options: ["info", "debug", "trace"], optional: true },
   { key: "api-key", label: "API 密钥 api-key", kind: "text", optional: true, hint: "留空 = 不启用鉴权（仅限本机使用）" },
 ];
@@ -33,22 +34,46 @@ export const MEMORY_FIELDS: FieldSpec[] = [
   { key: "cards", label: "GPU 卡 cards", kind: "text", optional: true, list: true, hint: 'all 或列表，如 "0,1"' },
   { key: "gpu-headroom-mib", label: "每卡 VRAM 余量 gpu-headroom-mib", kind: "number", optional: true },
   { key: "gpu-memory-mib", label: "每卡 VRAM 预算 gpu-memory-mib", kind: "number", optional: true, hint: "与 headroom 互斥" },
+  { key: "host-headroom-mib", label: "主机内存余量 host-headroom-mib", kind: "number", optional: true, hint: "默认 4096；Qwen4 15GB 内存建议 2048" },
   { key: "disk-tier", label: "磁盘分层目录 disk-tier", kind: "text", optional: true },
 ];
 
 export const MODEL_FIELDS: FieldSpec[] = [
   { key: "model", label: "模型文件 model", kind: "text", hint: ".rad 容器 / HF 目录 / HF repo id" },
-  { key: "tp", label: "张量并行 tp", kind: "select", options: ["1", "2", "3", "4", "8"] },
-  { key: "cards", label: "所用卡 cards", kind: "text", optional: true, list: true, hint: '如 "0" 或 "0,1"，留空 = 跟随全局' },
   { key: "max-num-seqs", label: "并发序列数 max-num-seqs", kind: "number", optional: true, hint: "默认 32；混合/MoE 大模型建议 4–8" },
   { key: "max-num-batched-tokens", label: "Prefill 块 max-num-batched-tokens", kind: "number", optional: true, hint: "默认 8192" },
   { key: "max-model-len", label: "最大上下文 max-model-len", kind: "number", optional: true },
-  { key: "kv-cache-dtype", label: "KV 精度 kv-cache-dtype", kind: "select", options: ["bf16", "i8", "i6r", "i4r", "fp8"], optional: true, hint: "i8 减半 VRAM，损失可忽略" },
+  { key: "kv-cache-dtype", label: "KV 精度 kv-cache-dtype", kind: "select", options: ["bf16", "i8", "i6r", "i4r", "fp8"], optional: true, hint: "i8 减半 / i4r 约 1/4 VRAM" },
   { key: "state-cache-dtype", label: "状态精度 state-cache-dtype", kind: "select", options: ["f32", "f16"], optional: true },
-  { key: "vision-tower-placement", label: "视觉编码器 vision-tower-placement", kind: "select", options: ["auto", "ram"], optional: true, hint: "ram = 放主机内存，省 VRAM" },
+  { key: "embedding-placement", label: "词表位置 embedding-placement", kind: "select", options: ["ram", "vram"], optional: true, hint: "ram = 放主机内存，省 VRAM" },
+  { key: "vision-tower-placement", label: "视觉编码器 vision-tower-placement", kind: "select", options: ["vram", "ram"], optional: true, hint: "ram = 放主机内存，省 VRAM" },
+  { key: "ngram-placement", label: "n-gram 表位置 ngram-placement", kind: "select", options: ["auto", "vram", "ram", "disk"], optional: true, hint: "Qwen4 大表建议 disk（只读 NVMe，省 19G 内存）" },
   { key: "num-speculative-tokens", label: "推测解码 num-speculative-tokens", kind: "text", optional: true, hint: "auto = 用容器自带 drafter；0 = 关闭" },
+  { key: "draft-coupling", label: "草稿耦合 draft-coupling", kind: "select", options: ["off", "on"], optional: true, hint: "采样请求无损提升草稿接受率" },
+  { key: "draft-verify", label: "草稿校验 draft-verify", kind: "select", options: ["token", "block", "traversal"], optional: true, hint: "block/traversal 会自动开启 coupling" },
+  { key: "draft-window", label: "草稿窗口 draft-window", kind: "select", options: ["fixed", "adaptive"], optional: true, hint: "Qwen4 + DFlash2 推荐 adaptive" },
+  { key: "draft-hybrid-match", label: "混合草稿匹配 draft-hybrid-match", kind: "number", optional: true, hint: "默认 8；改代码场景建议 6" },
+  { key: "mm-max-patches", label: "视觉分片上限 mm-max-patches", kind: "number", optional: true, hint: "0 = 关闭视觉编码器（省 ~852 MiB 内存）" },
   { key: "prefix-cache-mib", label: "前缀缓存 prefix-cache-mib", kind: "number", optional: true, hint: "主机 RAM 预算（MiB）" },
+  // 多卡 / 编排 / 分层字段
+  { key: "tp", label: "张量并行 tp", kind: "select", options: ["1", "2", "3", "4", "8"], optional: true, hint: "多卡并行度，单卡保持 1" },
+  { key: "cards", label: "所用卡 cards", kind: "text", optional: true, list: true, hint: '如 "0" 或 "0,1"，留空 = 跟随全局' },
+  { key: "tp-wire", label: "跨卡通信 tp-wire", kind: "select", options: ["exact", "wht6"], optional: true, hint: "wht6 可降低多卡通信带宽" },
+  { key: "placement", label: "放置策略 placement", kind: "select", options: ["all_vram", "layer_offload", "expert_tiered", "auto"], optional: true, hint: "大模型可分层卸载到主机 RAM" },
+  { key: "host-pool-mib", label: "主机池 host-pool-mib", kind: "number", optional: true, hint: "RAM 层缓冲池预算（MiB）" },
+  { key: "expert-split", label: "专家切分 expert-split", kind: "text", optional: true, hint: "MoE 跨卡专家切分比例" },
+  { key: "park", label: "空闲驻留 park", kind: "select", options: ["ram", "disk", "unload"], optional: true, hint: "多模型切换时模型停放位置" },
 ];
+
+export const MULTI_GPU_MODEL_KEYS = new Set([
+  "tp",
+  "cards",
+  "tp-wire",
+  "placement",
+  "host-pool-mib",
+  "expert-split",
+  "park",
+]);
 
 const GROUPS: Array<["server" | "scheduler" | "memory", FieldSpec[]]> = [
   ["server", SERVER_FIELDS],
@@ -63,11 +88,18 @@ export interface ModelForm {
   fields: Record<string, string>;
 }
 
+export interface GroupForm {
+  name: string;
+  type: "together" | "exclusive";
+  models: string[];
+}
+
 export interface FormState {
   server: Record<string, string>;
   scheduler: Record<string, string>;
   memory: Record<string, string>;
   models: ModelForm[];
+  groups: GroupForm[];
 }
 
 // group（或 "model:<name>"）→ [键, 渲染值]
@@ -111,7 +143,13 @@ export function extractForm(
   if (doc.errors.length > 0) return { errors: doc.errors.map((e) => e.message) };
   const root = (doc.toJS() ?? {}) as Record<string, unknown>;
 
-  const form: FormState = { server: {}, scheduler: {}, memory: {}, models: [] };
+  const form: FormState = {
+    server: {},
+    scheduler: {},
+    memory: {},
+    models: [],
+    groups: [],
+  };
   const unknowns: Unknowns = {};
 
   for (const [g, specs] of GROUPS) {
@@ -139,6 +177,26 @@ export function extractForm(
     }
     unknowns["model:" + name] = unk;
     form.models.push({ name, fields });
+  }
+
+  const groupsObj = (root.groups ?? {}) as Record<string, Record<string, unknown>>;
+  if (groupsObj && typeof groupsObj === "object") {
+    for (const [name, entry] of Object.entries(groupsObj)) {
+      if (!entry || typeof entry !== "object") continue;
+      if (Array.isArray(entry.exclusive)) {
+        form.groups.push({
+          name,
+          type: "exclusive",
+          models: entry.exclusive.map(String),
+        });
+      } else if (Array.isArray(entry.together)) {
+        form.groups.push({
+          name,
+          type: "together",
+          models: entry.together.map(String),
+        });
+      }
+    }
   }
 
   return { form, unknowns, errors: [] };
@@ -286,6 +344,48 @@ export function applyForm(
   for (const name of Object.keys(currentModels)) {
     if (!form.models.some((m) => m.name.trim() === name)) {
       doc.deleteIn(["models", name]);
+    }
+  }
+
+  // 共存/互斥组 groups
+  const groupsChanged =
+    JSON.stringify(orig.groups ?? []) !== JSON.stringify(form.groups ?? []);
+  if (groupsChanged && root && isMap(root)) {
+    if (form.groups.length === 0) {
+      doc.deleteIn(["groups"]);
+    } else {
+      let groupsMap: YAMLMap;
+      const gn = root.get("groups", true);
+      if (isMap(gn)) {
+        groupsMap = gn;
+      } else {
+        groupsMap = new YAMLMap(doc.schema);
+        root.set("groups", groupsMap);
+      }
+      const seenNames = new Set<string>();
+      for (const g of form.groups) {
+        const gname = g.name.trim();
+        if (!gname) {
+          errors.push("组名不能为空");
+          continue;
+        }
+        seenNames.add(gname);
+        const opp = g.type === "together" ? "exclusive" : "together";
+        let gm: unknown = groupsMap.get(gname, true);
+        if (!isMap(gm)) {
+          gm = new YAMLMap(doc.schema);
+          groupsMap.set(gname, gm);
+        }
+        doc.deleteIn(["groups", gname, opp]);
+        doc.setIn(
+          ["groups", gname, g.type],
+          doc.createNode(g.models, { flow: true }),
+        );
+      }
+      const curGroups = (doc.toJS()?.groups ?? {}) as Record<string, unknown>;
+      for (const gnKey of Object.keys(curGroups)) {
+        if (!seenNames.has(gnKey)) doc.deleteIn(["groups", gnKey]);
+      }
     }
   }
 

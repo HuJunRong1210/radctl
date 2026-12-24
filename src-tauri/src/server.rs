@@ -1,6 +1,8 @@
 //! radiance 进程生命周期管理：start / stop / 日志捕获 / 健康观察。
 
+use crate::models::{load_settings, KvmemSettings};
 use crate::state::{HealthPayload, Phase, ServerStatus};
+use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,8 +14,6 @@ pub struct ServerManager {
     inner: Mutex<Inner>,
     bin: String,
     config: String,
-    host: String,
-    port: u16,
 }
 
 struct Inner {
@@ -23,6 +23,168 @@ struct Inner {
     error: Option<String>,
     started_at: Option<f64>,
     last_health: Option<HealthPayload>,
+    host: String,
+    port: u16,
+    engine_mode: String,
+}
+
+fn read_first_model_from_yaml(config: &str) -> Option<(String, String)> {
+    let v = serde_yaml::from_str::<serde_yaml::Value>(
+        &std::fs::read_to_string(config).ok()?,
+    )
+    .ok()?;
+    let models = v.get("models")?.as_mapping()?;
+    let (k, entry) = models.iter().next()?;
+    let name = k.as_str()?.to_string();
+    let path = entry.get("model")?.as_str()?.to_string();
+    Some((name, path))
+}
+
+fn resolve_addr(config: &str) -> (String, String, u16) {
+    let settings = load_settings();
+    if settings.engine_mode == "kvmem" {
+        (
+            "kvmem".into(),
+            settings.kvmem.host,
+            settings.kvmem.port,
+        )
+    } else {
+        let (host, port) = read_addr_from_yaml(config);
+        ("standard".into(), host, port)
+    }
+}
+
+pub fn build_kvmem_args(kv: &KvmemSettings, fallback_model: Option<(String, String)>) -> Result<Vec<String>, String> {
+    let (fb_name, fb_path) = fallback_model.unwrap_or_default();
+    let model_path = if kv.model_path.trim().is_empty() {
+        fb_path
+    } else {
+        kv.model_path.trim().to_string()
+    };
+    if model_path.is_empty() {
+        return Err("KVMem 模式未配置模型路径，请在「服务」或「模型库」中选择 .rad 模型".into());
+    }
+    if !Path::new(&model_path).exists() {
+        return Err(format!("模型文件不存在: {model_path}"));
+    }
+    let model_name = if kv.model_name.trim().is_empty() {
+        if fb_name.is_empty() {
+            "qwen38".into()
+        } else {
+            fb_name
+        }
+    } else {
+        kv.model_name.trim().to_string()
+    };
+
+    let mut args = vec![
+        "--model".into(),
+        model_path,
+        "--radiance-home".into(),
+        kv.radiance_home.clone(),
+        "--host".into(),
+        kv.host.clone(),
+        "--port".into(),
+        kv.port.to_string(),
+        "--served-model-name".into(),
+        model_name,
+        "--tp".into(),
+        "1".into(),
+        "--max-model-len".into(),
+        kv.max_model_len.to_string(),
+        "--max-num-seqs".into(),
+        "1".into(),
+        "--max-num-batched-tokens".into(),
+        kv.max_batched_tokens.to_string(),
+        "--gpu-headroom-mib".into(),
+        kv.gpu_headroom_mib.to_string(),
+        "--kv-cache-dtype".into(),
+        kv.kv_cache_dtype.clone(),
+        "--state-cache-dtype".into(),
+        kv.state_cache_dtype.clone(),
+        "--placement".into(),
+        "all_vram".into(),
+        "--embedding-placement".into(),
+        "ram".into(),
+        "--host-pool-mib".into(),
+        "0".into(),
+        "--prefix-cache-mib".into(),
+        "0".into(),
+        "--mm-max-patches".into(),
+        "0".into(),
+        "--no-prefix-cache".into(),
+        "--http-threads".into(),
+        "4".into(),
+        "--kvmem-block-tokens".into(),
+        "128".into(),
+        "--kvmem-budget".into(),
+        kv.budget_tokens.to_string(),
+        "--kvmem-replay-tokens".into(),
+        kv.replay_tokens.to_string(),
+        "--kvmem-host-mib".into(),
+        kv.host_mib.to_string(),
+        "--kvmem-sink-tokens".into(),
+        "-1".into(),
+        "--kvmem-recent-tokens".into(),
+        "-1".into(),
+        "--kvmem-rolling-generation".into(),
+    ];
+
+    if kv.ssd_enabled {
+        let dir = kv.ssd_path.trim();
+        if dir.is_empty() {
+            return Err("已开启 SSD 溢出，但未设置 SSD 缓存目录".into());
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("创建 SSD 缓存目录失败 ({dir}): {e}"))?;
+        args.extend([
+            "--kvmem-disk-path".into(),
+            dir.to_string(),
+            "--kvmem-disk-mib".into(),
+            kv.ssd_mib.to_string(),
+        ]);
+    }
+
+    if kv.drafter == "off" || kv.speculative_tokens == 0 {
+        args.extend(["--num-speculative-tokens".into(), "0".into()]);
+    } else {
+        args.extend([
+            "--num-speculative-tokens".into(),
+            kv.speculative_tokens.to_string(),
+            "--kvmem-drafter".into(),
+            kv.drafter.clone(),
+        ]);
+    }
+    Ok(args)
+}
+
+fn read_addr_from_yaml(config: &str) -> (String, u16) {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+        .map(|v| {
+            let server = v.get("server");
+            let host = server
+                .and_then(|s| s.get("host"))
+                .and_then(|h| h.as_str())
+                .unwrap_or("127.0.0.1")
+                .to_string();
+            let port = server
+                .and_then(|s| s.get("port"))
+                .and_then(|p| p.as_u64())
+                .unwrap_or(8000) as u16;
+            (host, port)
+        })
+        .unwrap_or_else(|| ("127.0.0.1".into(), 8000))
+}
+
+fn connect_host(host: &str) -> &str {
+    match host.trim() {
+        "" | "0.0.0.0" => "127.0.0.1",
+        "::" | "[::]" => "[::1]",
+        other if other.contains(':') && !other.starts_with('[') => other,
+        other => other,
+    }
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -32,39 +194,43 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 查找任何来源（包括 start-radiance.sh）启动的 radiance 进程。
+/// 查找任何来源（包括 start-radiance.sh / start-kvmem-radiance.sh）启动的 radiance / radiance-kvmem-server 进程。
+/// 通过 /proc/<pid>/exe 真实文件名精确匹配，避免 Linux comm 15 字符截断导致 pgrep -x radiance-kvmem-server 漏检。
 fn find_radiance_pid() -> Option<u32> {
-    let out = std::process::Command::new("pgrep")
-        .args(["-x", "radiance"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    let my_pid = std::process::id();
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        if matches_engine_exe(&exe) {
+            return Some(pid);
+        }
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    s.lines().next()?.trim().parse().ok()
+    None
+}
+
+fn matches_engine_exe(exe: &Path) -> bool {
+    let base = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let clean = base.strip_suffix(" (deleted)").unwrap_or(base);
+    matches!(clean, "radiance" | "radiance-kvmem-server")
 }
 
 impl ServerManager {
     pub fn new(bin: String, config: String) -> Arc<Self> {
-        // 从 yaml 里读 server.host / server.port（读不到用默认值）
-        let (host, port) = std::fs::read_to_string(&config)
-            .ok()
-            .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
-            .map(|v| {
-                let server = v.get("server");
-                let host = server
-                    .and_then(|s| s.get("host"))
-                    .and_then(|h| h.as_str())
-                    .unwrap_or("127.0.0.1")
-                    .to_string();
-                let port = server
-                    .and_then(|s| s.get("port"))
-                    .and_then(|p| p.as_u64())
-                    .unwrap_or(8000) as u16;
-                (host, port)
-            })
-            .unwrap_or_else(|| ("127.0.0.1".into(), 8000));
+        let (engine_mode, host, port) = resolve_addr(&config);
 
         Arc::new(Self {
             inner: Mutex::new(Inner {
@@ -74,20 +240,49 @@ impl ServerManager {
                 error: None,
                 started_at: None,
                 last_health: None,
+                host,
+                port,
+                engine_mode,
             }),
             bin,
             config,
-            host,
-            port,
         })
     }
 
+    /// 配置或运行模式变更后重新读取监听地址与模式，无需重启 radctl。
+    pub fn reload_address(&self, app: &AppHandle) {
+        let (mode, host, port) = resolve_addr(&self.config);
+        let changed = {
+            let mut g = self.inner.lock().unwrap();
+            let changed = g.host != host || g.port != port || g.engine_mode != mode;
+            g.engine_mode = mode;
+            g.host = host;
+            g.port = port;
+            changed
+        };
+        if changed {
+            self.emit_state(app);
+        }
+    }
+
     pub fn health_url(&self) -> String {
-        format!("http://{}:{}/health", self.host, self.port)
+        let g = self.inner.lock().unwrap();
+        let h = connect_host(&g.host);
+        if h.contains(':') && !h.starts_with('[') {
+            format!("http://[{h}]:{}/health", g.port)
+        } else {
+            format!("http://{h}:{}/health", g.port)
+        }
     }
 
     pub fn dashboard_url(&self) -> String {
-        format!("http://{}:{}/", self.host, self.port)
+        let g = self.inner.lock().unwrap();
+        let h = connect_host(&g.host);
+        if h.contains(':') && !h.starts_with('[') {
+            format!("http://[{h}]:{}/", g.port)
+        } else {
+            format!("http://{h}:{}/", g.port)
+        }
     }
 
     pub fn config_path(&self) -> &str {
@@ -100,14 +295,42 @@ impl ServerManager {
 
     pub fn status(&self) -> ServerStatus {
         let g = self.inner.lock().unwrap();
+        let binary = if g.engine_mode == "kvmem" {
+            load_settings().kvmem.binary
+        } else {
+            self.bin.clone()
+        };
         ServerStatus {
             phase: g.phase.as_str().to_string(),
             pid: g.pid,
             config_path: self.config.clone(),
-            binary: self.bin.clone(),
+            binary,
             error: g.error.clone(),
             started_at: g.started_at,
-            address: format!("{}:{}", self.host, self.port),
+            address: format!("{}:{}", g.host, g.port),
+            engine_mode: g.engine_mode.clone(),
+        }
+    }
+
+    /// 同步外部启动/停止的 radiance 进程状态（由 /health 轮询调用）。
+    pub fn sync_external_health(&self, app: &AppHandle, online: bool) {
+        let mut emit = false;
+        {
+            let mut g = self.inner.lock().unwrap();
+            if online && matches!(g.phase, Phase::Offline | Phase::Failed) {
+                g.phase = Phase::Running;
+                g.pid = g.pid.or_else(find_radiance_pid);
+                g.error = None;
+                emit = true;
+            } else if !online && g.phase == Phase::Running && g.child.is_none() {
+                g.phase = Phase::Offline;
+                g.pid = None;
+                g.started_at = None;
+                emit = true;
+            }
+        }
+        if emit {
+            self.emit_state(app);
         }
     }
 
@@ -165,65 +388,125 @@ impl ServerManager {
             ));
         }
 
+        let settings = load_settings();
+        let is_kvmem = settings.engine_mode == "kvmem";
         {
             let mut g = self.inner.lock().unwrap();
             g.phase = Phase::Starting;
+            g.engine_mode = if is_kvmem { "kvmem".into() } else { "standard".into() };
+            g.host = if is_kvmem {
+                settings.kvmem.host.clone()
+            } else {
+                read_addr_from_yaml(&self.config).0
+            };
+            g.port = if is_kvmem {
+                settings.kvmem.port
+            } else {
+                read_addr_from_yaml(&self.config).1
+            };
             g.error = None;
         }
         self.emit_state(&app);
 
-        // 1) 启动前校验
-        self.emit_log(&app, "info", &format!("$ {} --check {}", self.bin, self.config));
-        let check = tokio::time::timeout(
-            Duration::from_secs(120),
-            TCommand::new(&self.bin)
+        let mut child = if is_kvmem {
+            let kv = &settings.kvmem;
+            if !Path::new(&kv.binary).exists() {
+                let msg = format!("未找到 KVMem 可执行文件: {}", kv.binary);
+                self.fail(&app, &msg);
+                return Err(msg);
+            }
+            let args = match build_kvmem_args(kv, read_first_model_from_yaml(&self.config)) {
+                Ok(a) => a,
+                Err(e) => {
+                    self.fail(&app, &e);
+                    return Err(e);
+                }
+            };
+            let ld = match std::env::var("LD_LIBRARY_PATH") {
+                Ok(existing) if !existing.is_empty() => {
+                    format!("{}/lib:{}/llvm/lib:{existing}", kv.rocm_path, kv.rocm_path)
+                }
+                _ => format!("{}/lib:{}/llvm/lib", kv.rocm_path, kv.rocm_path),
+            };
+            self.emit_log(
+                &app,
+                "info",
+                &format!(
+                    "[kvmem] {} (SSD 溢出: {})",
+                    kv.binary,
+                    if kv.ssd_enabled { "开启" } else { "关闭（纯显存+RAM）" }
+                ),
+            );
+            self.emit_log(&app, "info", &format!("$ {} {}", kv.binary, args.join(" ")));
+            match TCommand::new(&kv.binary)
+                .args(&args)
+                .env("ROCM_PATH", &kv.rocm_path)
+                .env("HIP_PATH", &kv.rocm_path)
+                .env("LD_LIBRARY_PATH", ld)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    self.fail(&app, &format!("spawn KVMem 失败: {e}"));
+                    return Err(e.to_string());
+                }
+            }
+        } else {
+            // 1) 启动前校验
+            self.emit_log(&app, "info", &format!("$ {} --check {}", self.bin, self.config));
+            let check = tokio::time::timeout(
+                Duration::from_secs(120),
+                TCommand::new(&self.bin)
+                    .arg("--config")
+                    .arg(&self.config)
+                    .arg("--check")
+                    .output(),
+            )
+            .await;
+            let out = match check {
+                Err(_) => {
+                    self.fail(&app, "--check 校验超时 (120s)");
+                    return Err("--check 校验超时".into());
+                }
+                Ok(Err(e)) => {
+                    self.fail(&app, &format!("无法执行 {}: {e}", self.bin));
+                    return Err(format!("无法执行 {}: {e}", self.bin));
+                }
+                Ok(Ok(o)) => o,
+            };
+            for line in String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .chain(String::from_utf8_lossy(&out.stderr).lines())
+                .filter(|l| !l.trim().is_empty())
+            {
+                self.emit_log(&app, "info", &format!("[check] {line}"));
+            }
+            if !out.status.success() {
+                let code = out.status.code().unwrap_or(-1);
+                self.fail(
+                    &app,
+                    &format!("配置校验失败 (exit {code})，未启动。见上方 [check] 日志。"),
+                );
+                return Err("配置校验未通过，未启动".into());
+            }
+
+            // 2) spawn
+            match TCommand::new(&self.bin)
                 .arg("--config")
                 .arg(&self.config)
-                .arg("--check")
-                .output(),
-        )
-        .await;
-        let out = match check {
-            Err(_) => {
-                self.fail(&app, "--check 校验超时 (120s)");
-                return Err("--check 校验超时".into());
-            }
-            Ok(Err(e)) => {
-                self.fail(&app, &format!("无法执行 {}: {e}", self.bin));
-                return Err(format!("无法执行 {}: {e}", self.bin));
-            }
-            Ok(Ok(o)) => o,
-        };
-        for line in String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .chain(String::from_utf8_lossy(&out.stderr).lines())
-            .filter(|l| !l.trim().is_empty())
-        {
-            self.emit_log(&app, "info", &format!("[check] {line}"));
-        }
-        if !out.status.success() {
-            let code = out.status.code().unwrap_or(-1);
-            self.fail(&app, &format!("配置校验失败 (exit {code})，未启动。见上方 [check] 日志。"));
-            return Err("配置校验未通过，未启动".into());
-        }
-
-        // 2) spawn
-        // RADIANCE_LOG=debug 打开实时进度行（默认 info 只有加载完成总结）；
-        // 逐 step 刷日志需要另外设 RADIANCE_LOG_STEPS，这里不打开。
-        // RADIANCE_DEBUG_LOAD_EVERY_MIB 控制进度行汇报密度（每 256 MiB 一行）。
-        let mut child = match TCommand::new(&self.bin)
-            .arg("--config")
-            .arg(&self.config)
-            .env("RADIANCE_LOG", "debug")
-            .env("RADIANCE_DEBUG_LOAD_EVERY_MIB", "256")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                self.fail(&app, &format!("spawn 失败: {e}"));
-                return Err(e.to_string());
+                .env("RADIANCE_LOG", "debug")
+                .env("RADIANCE_DEBUG_LOAD_EVERY_MIB", "256")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    self.fail(&app, &format!("spawn 失败: {e}"));
+                    return Err(e.to_string());
+                }
             }
         };
         let pid = child.id().unwrap_or(0);
@@ -659,5 +942,43 @@ mod tests {
         .is_none());
         assert!(parse_load_progress("load a model's control vector at this exact file, instead")
             .is_none());
+    }
+
+    #[test]
+    fn kvmem_args_omit_ssd_by_default() {
+        let tmp = std::env::temp_dir().join(format!("radctl-kvargs-{}.rad", std::process::id()));
+        std::fs::write(&tmp, b"").unwrap();
+        let mut kv = KvmemSettings::default();
+        assert!(!kv.ssd_enabled, "SSD spill must be disabled by default");
+        kv.model_path = tmp.display().to_string();
+        let args = build_kvmem_args(&kv, None).unwrap();
+        assert!(!args.iter().any(|a| a == "--kvmem-disk-path"));
+        assert!(!args.iter().any(|a| a == "--kvmem-disk-mib"));
+        assert!(args.iter().any(|a| a == "dflash2"));
+
+        kv.ssd_enabled = true;
+        kv.ssd_path = std::env::temp_dir()
+            .join(format!("radctl-kvssd-{}", std::process::id()))
+            .display()
+            .to_string();
+        let args_ssd = build_kvmem_args(&kv, None).unwrap();
+        assert!(args_ssd.iter().any(|a| a == "--kvmem-disk-path"));
+        assert!(args_ssd.iter().any(|a| a == "--kvmem-disk-mib"));
+
+        let _ = std::fs::remove_dir_all(&kv.ssd_path);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn matches_engine_exe_handles_long_kvmem_name() {
+        assert!(matches_engine_exe(Path::new("/usr/bin/radiance")));
+        assert!(matches_engine_exe(Path::new(
+            "/opt/kvmem/build/radiance-linux-gfx120x/bin/radiance-kvmem-server"
+        )));
+        assert!(matches_engine_exe(Path::new(
+            "/opt/kvmem/bin/radiance-kvmem-server (deleted)"
+        )));
+        assert!(!matches_engine_exe(Path::new("/usr/bin/radctl")));
+        assert!(!matches_engine_exe(Path::new("/usr/bin/bash")));
     }
 }

@@ -1,0 +1,66 @@
+{
+  "scan_dirs": [
+    "/path/to/models"
+  ],
+  "presets": {
+    "/path/to/models/qwen4-35b-a3b-iq3r-v4-df2.rad": {
+      "kv_cache_dtype": "i4r",
+      "state_cache_dtype": "f32",
+      "max_model_len": 131072,
+      "max_num_batched_tokens": 256,
+      "max_num_seqs": 1,
+      "embedding_placement": "ram",
+      "vision_tower_placement": "ram",
+      "prefix_cache_mib": 0,
+      "draft_coupling": "on",
+      "draft_verify": "traversal",
+      "tp": 1,
+      "cards": [0],
+      "placement": "expert_tiered",
+      "ngram_placement": "disk",
+      "host_pool_mib": 3584,
+      "host_headroom_mib": 2048
+    },
+    "/path/to/models/qwen3.8-27b-iq3r-v4.rad": {
+      "kv_cache_dtype": "i4r",
+      "state_cache_dtype": "f16",
+      "max_model_len": 71680,
+      "max_num_batched_tokens": 512,
+      "max_num_seqs": 1,
+      "embedding_placement": "ram",
+      "vision_tower_placement": "ram",
+      "prefix_cache_mib": 2080,
+      "draft_coupling": "on",
+      "draft_verify": "traversal",
+      "tp": 1,
+      "cards": [0],
+      "placement": "all_vram",
+      "ngram_placement": null,
+      "host_pool_mib": 0,
+      "host_headroom_mib": 4096
+    }
+  },
+  "engine_mode": "standard",
+  "kvmem": {
+    "binary": "/path/to/kvmem/build/radiance-linux-gfx120x/bin/radiance-kvmem-server",
+    "radiance_home": "/path/to/kvmem/build/radiance-linux-gfx120x/radiance_home",
+    "rocm_path": "/opt/rocm",
+    "host": "127.0.0.1",
+    "port": 8000,
+    "model_name": "qwen38",
+    "model_path": "/path/to/models/qwen3.8-27b-iq3r-v4.rad",
+    "max_model_len": 262144,
+    "budget_tokens": 13312,
+    "replay_tokens": 4096,
+    "max_batched_tokens": 256,
+    "host_mib": 3584,
+    "gpu_headroom_mib": 96,
+    "kv_cache_dtype": "bf16",
+    "state_cache_dtype": "f16",
+    "drafter": "dflash2",
+    "speculative_tokens": 7,
+    "ssd_enabled": false,
+    "ssd_path": "/path/to/kvmem-ssd",
+    "ssd_mib": 8192
+  }
+}

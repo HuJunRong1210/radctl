@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   FileText,
-  LayoutDashboard,
+  HardDrive,
+  Plug,
   Radio,
+  Wrench,
   Zap,
 } from "lucide-react";
 import {
@@ -17,10 +19,12 @@ import {
   type ServerStatus,
 } from "./lib/ipc";
 import ServicePage from "./pages/ServicePage";
+import ModelsPage from "./pages/ModelsPage";
 import ConfigPage from "./pages/ConfigPage";
-import DashboardPage from "./pages/DashboardPage";
+import TunePage from "./pages/TunePage";
+import ConnectPage from "./pages/ConnectPage";
 
-type Page = "service" | "config" | "dashboard";
+export type PageId = "service" | "models" | "config" | "tune" | "connect";
 
 function loadProgressLabel(phase: string, p: LoadProgress | null): string {
   if (p?.kind === "done") return "模型已加载";
@@ -39,7 +43,7 @@ const PHASE_LABEL: Record<string, { text: string; cls: string }> = {
 };
 
 export default function App() {
-  const [page, setPage] = useState<Page>("service");
+  const [page, setPage] = useState<PageId>("service");
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
@@ -70,10 +74,12 @@ export default function App() {
       ? Math.min(100, Math.round(loadProgress.frac * 100))
       : null;
 
-  const nav: { id: Page; label: string; icon: typeof Activity }[] = [
+  const nav: { id: PageId; label: string; icon: typeof Activity }[] = [
     { id: "service", label: "服务", icon: Activity },
+    { id: "models", label: "模型库", icon: HardDrive },
     { id: "config", label: "配置", icon: FileText },
-    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { id: "tune", label: "调优诊断", icon: Wrench },
+    { id: "connect", label: "接入", icon: Plug },
   ];
 
   return (
@@ -101,7 +107,7 @@ export default function App() {
           ))}
         </nav>
         <div className="mt-auto px-4 py-3 text-[11px] text-slate-500">
-          radiance 控制台
+          radiance 控制台 · v0.2.0
         </div>
       </aside>
 
@@ -156,9 +162,24 @@ export default function App() {
         </header>
 
         <main className="min-h-0 flex-1 overflow-auto">
-          {page === "service" && <ServicePage status={status} health={health} />}
+          {page === "service" && (
+            <ServicePage
+              status={status}
+              health={health}
+              onNavigate={setPage}
+            />
+          )}
+          {page === "models" && (
+            <ModelsPage
+              status={status}
+              onGoConfig={() => setPage("config")}
+            />
+          )}
           {page === "config" && <ConfigPage />}
-          {page === "dashboard" && <DashboardPage online={online} />}
+          {page === "tune" && <TunePage online={online} />}
+          {page === "connect" && (
+            <ConnectPage status={status} online={online} />
+          )}
         </main>
       </div>
     </div>

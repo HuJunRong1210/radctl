@@ -17,6 +17,7 @@ pub const TRAY_ID: &str = "tray";
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// 上一次更新过的阶段（idx），阶段没变就不重复 set_icon，减少 SNI D-Bus 抖动。
 static LAST_PHASE: AtomicU8 = AtomicU8::new(99);
+static LAST_ADDR: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
 
 // 状态图标（32x32 PNG，脚本生成：tools 见 make-tray-icons）
 const ICON_RUNNING: &[u8] = include_bytes!("../icons/tray/running.png");
@@ -48,13 +49,11 @@ fn icon_image(phase: &str) -> Option<tauri::image::Image<'static>> {
     // 运行时解码 PNG → RGBA（图标由脚本一次性生成，尺寸 32x32）
     let decoder = png::Decoder::new(std::io::Cursor::new(icon_bytes(phase)));
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = Vec::with_capacity((reader.info().width * reader.info().height * 4) as usize);
-    reader.next_frame(&mut buf).ok()?;
-    Some(tauri::image::Image::new_owned(
-        buf,
-        reader.info().width,
-        reader.info().height,
-    ))
+    let buf_size = reader.output_buffer_size()?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    Some(tauri::image::Image::new_owned(buf, info.width, info.height))
 }
 
 /// 阶段 → 内部索引（用于"是否变化"的比较，可单测）。
@@ -124,7 +123,17 @@ pub fn is_quitting() -> bool {
 /// 阶段未变则完全跳过，避免 SNI D-Bus 抖动（健康轮询会反复触发本函数）。
 pub fn update(app: &AppHandle, status: &ServerStatus) {
     let idx = phase_idx(status.phase.as_str());
-    if LAST_PHASE.load(Ordering::Relaxed) == idx {
+    let addr_cell = LAST_ADDR.get_or_init(|| std::sync::Mutex::new(String::new()));
+    let addr_changed = {
+        let mut g = addr_cell.lock().unwrap();
+        if *g != status.address {
+            *g = status.address.clone();
+            true
+        } else {
+            false
+        }
+    };
+    if LAST_PHASE.load(Ordering::Relaxed) == idx && !addr_changed {
         return;
     }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
@@ -252,6 +261,21 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         .tooltip(&status_text(&status))
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+        })
         .on_menu_event(on_menu_event)
         .build(app)?;
     LAST_PHASE.store(phase_idx(status.phase.as_str()), Ordering::Relaxed);
@@ -271,6 +295,7 @@ mod tests {
             error: None,
             started_at: None,
             address: "127.0.0.1:8000".into(),
+            engine_mode: "standard".into(),
         }
     }
 
@@ -317,6 +342,16 @@ mod tests {
         ];
         for (s, i) in pairs {
             assert_eq!(phase_idx(s), i, "phase {s}");
+        }
+    }
+
+    #[test]
+    fn all_embedded_tray_icons_decode() {
+        for phase in ["offline", "starting", "loading", "running", "stopping", "failed"] {
+            let img = icon_image(phase).unwrap_or_else(|| panic!("icon {phase} failed to decode"));
+            assert_eq!(img.width(), 32);
+            assert_eq!(img.height(), 32);
+            assert_eq!(img.rgba().len(), 32 * 32 * 4);
         }
     }
 }

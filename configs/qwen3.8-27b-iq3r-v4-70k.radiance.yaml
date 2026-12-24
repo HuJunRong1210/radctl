@@ -1,0 +1,33 @@
+# Qwen3.8-27B IQ3R-V4 + DFlash2 —— 单卡 16GB VRAM 纯显存优化配置（70K, 保留视觉）
+#
+# 实测于 RX 9070 XT (gfx1201, 16GB VRAM + 15GB RAM)
+#   - 实际 KV 容量上限约 71,892 tokens
+#   - 均值 Decode 约 110–152 tok/s（峰值 225 tok/s）
+#   - 同时支持 KVMem 256K 模式（见 docs/KVMEM.md）
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  radiance-home: /path/to/.local/share/radiance-home
+
+scheduler:
+  warm-up: false
+
+memory:
+  gpu-headroom-mib: 96
+
+models:
+  qwen38:
+    model: /path/to/models/qwen3.8-27b-iq3r-v4.rad
+    tp: 1
+    cards: [0]
+    max-num-seqs: 1
+    max-num-batched-tokens: 512
+    max-model-len: 71680
+    kv-cache-dtype: i4r
+    state-cache-dtype: f16
+    embedding-placement: ram
+    vision-tower-placement: ram
+    prefix-cache-mib: 2080
+    draft-coupling: on
+    draft-verify: traversal

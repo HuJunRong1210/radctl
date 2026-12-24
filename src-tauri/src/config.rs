@@ -37,7 +37,7 @@ pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("RADCTL_CONFIG") {
         return PathBuf::from(p);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/hujun".into());
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join("radiance.yaml")
 }
 
@@ -127,7 +127,6 @@ pub async fn save(bin: &str, path: &Path, yaml: &str) -> Result<ConfigLoad, Stri
             res.lines.join("\n")
         ));
     }
-    let _ = std::fs::remove_file(&tmp);
 
     // 备份当前文件（如果存在）
     if path.exists() {
@@ -137,11 +136,19 @@ pub async fn save(bin: &str, path: &Path, yaml: &str) -> Result<ConfigLoad, Stri
             .unwrap_or(0);
         let bak = path.with_extension(format!("yaml.bak-{ts}"));
         std::fs::copy(path, &bak)
-            .map_err(|e| format!("备份失败: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("备份失败: {e}")
+            })?;
         prune_backups(path, 10);
     }
 
-    std::fs::write(path, yaml).map_err(|e| format!("写入配置失败: {e}"))?;
+    // 原子替换（同文件系统 rename，避免写入中途截断）
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let write_res = std::fs::write(path, yaml);
+        let _ = std::fs::remove_file(&tmp);
+        write_res.map_err(|we| format!("写入配置失败: {e}; 回退写入也失败: {we}"))?;
+    }
     load(path)
 }
 
@@ -228,11 +235,18 @@ mod tests {
     }
 
     fn seeded(dir: &Path) -> (PathBuf, String) {
-        let base = std::env::var("RADCTL_TEST_BASE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/tmp/opencode/radtest-base.yaml"));
         let p = dir.join("radiance.yaml");
-        let content = std::fs::read_to_string(&base).unwrap();
+        let content = match std::env::var("RADCTL_TEST_BASE") {
+            Ok(base) => std::fs::read_to_string(base).unwrap(),
+            Err(_) => {
+                let dummy = dir.join("dummy.rad");
+                std::fs::write(&dummy, b"").unwrap();
+                format!(
+                    "server:\n  host: 127.0.0.1\n  port: 8000\nscheduler:\n  warm-up: false\nmodels:\n  dummy:\n    model: {}\n    tp: 1\n",
+                    dummy.display()
+                )
+            }
+        };
         std::fs::write(&p, &content).unwrap();
         (p, content)
     }

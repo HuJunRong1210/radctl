@@ -1,0 +1,140 @@
+import type { DiagFinding, ModelPreset } from "./ipc";
+
+export function fmtBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const gib = bytes / (1024 * 1024 * 1024);
+  if (gib >= 1) return `${gib.toFixed(2)} GiB`;
+  const mib = bytes / (1024 * 1024);
+  if (mib >= 1) return `${mib.toFixed(1)} MiB`;
+  const kib = bytes / 1024;
+  return `${kib.toFixed(0)} KiB`;
+}
+
+export function fmtNum(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  return Math.round(n).toLocaleString("en-US");
+}
+
+export function baseName(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] || path;
+}
+
+export function parseCardList(raw: string | undefined): number[] {
+  if (!raw) return [];
+  const cleaned = raw.replace(/[\[\]\s]/g, "");
+  if (!cleaned || cleaned.toLowerCase() === "all") return [];
+  return cleaned
+    .split(",")
+    .map((s) => Number(s))
+    .filter((n) => Number.isInteger(n) && n >= 0);
+}
+
+export function formatCardList(nums: number[]): string {
+  const uniq = Array.from(new Set(nums)).sort((a, b) => a - b);
+  return uniq.length === 0 ? "" : `[${uniq.join(", ")}]`;
+}
+
+export function applyPresetToModelFields(
+  fields: Record<string, string>,
+  preset?: ModelPreset,
+): Record<string, string> {
+  if (!preset) return { ...fields };
+  const next = { ...fields };
+  const setOpt = (k: string, v: string | number | null | undefined) => {
+    if (v !== null && v !== undefined && String(v).trim() !== "") {
+      next[k] = String(v);
+    }
+  };
+  setOpt("kv-cache-dtype", preset.kv_cache_dtype);
+  setOpt("state-cache-dtype", preset.state_cache_dtype);
+  setOpt("max-model-len", preset.max_model_len);
+  setOpt("max-num-batched-tokens", preset.max_num_batched_tokens);
+  setOpt("max-num-seqs", preset.max_num_seqs);
+  setOpt("embedding-placement", preset.embedding_placement);
+  setOpt("vision-tower-placement", preset.vision_tower_placement);
+  setOpt("ngram-placement", preset.ngram_placement);
+  setOpt("placement", preset.placement);
+  setOpt("host-pool-mib", preset.host_pool_mib);
+  setOpt("prefix-cache-mib", preset.prefix_cache_mib);
+  setOpt("draft-coupling", preset.draft_coupling);
+  setOpt("draft-verify", preset.draft_verify);
+  setOpt("tp", preset.tp);
+  if (preset.cards && preset.cards.length > 0) {
+    next["cards"] = formatCardList(preset.cards);
+  }
+  // 切换回非分层模型（preset 未指定 ngram/placement/host-pool）时，避免残留上一模型的分层键
+  if (preset.ngram_placement === null) delete next["ngram-placement"];
+  if (preset.placement === null) delete next["placement"];
+  if (preset.host_pool_mib === null) delete next["host-pool-mib"];
+  return next;
+}
+
+export function emptyPreset(): ModelPreset {
+  return {
+    kv_cache_dtype: null,
+    state_cache_dtype: null,
+    max_model_len: null,
+    max_num_batched_tokens: null,
+    max_num_seqs: null,
+    embedding_placement: null,
+    vision_tower_placement: null,
+    prefix_cache_mib: null,
+    draft_coupling: null,
+    draft_verify: null,
+    tp: null,
+    cards: null,
+    placement: null,
+    ngram_placement: null,
+    host_pool_mib: null,
+    host_headroom_mib: null,
+  };
+}
+
+const FINDING_ZH: Array<[RegExp, string]> = [
+  [/kv.*exhaust/i, "KV 缓存空间偏紧，长上下文可能提前触顶"],
+  [/prefill.*batch|batched.*tokens/i, "Prefill 分块偏大或偏小，影响首字延迟与激活显存"],
+  [/headroom/i, "VRAM 预留余量配置建议检查"],
+  [/prefix.?cache/i, "前缀缓存命中或容量提示"],
+  [/tune|tuning|table|kernel/i, "核函数调优表（rad-tune）状态提示"],
+  [/vision/i, "视觉编码器放置位置提示"],
+  [/embedding/i, "词表嵌入层放置位置提示"],
+  [/draft|speculative/i, "推测解码 / 草稿模型参数提示"],
+  [/memlock|pinned/i, "锁定内存页（memlock）限制提示"],
+  [/swap/i, "主机 Swap / 内存压力提示"],
+  [/rebar|bar/i, "PCIe Resizable BAR 状态提示"],
+  [/link-capped/i, "PCIe 链路速率受主板通道限制"],
+  [/swap-in-use/i, "Swap 已被使用，缺页可能引起推理卡顿"],
+  [/prefix-cache-off/i, "前缀缓存已关闭（KVMem 模式下为正常默认）"],
+];
+
+export function translateFinding(f: DiagFinding): {
+  severity: string;
+  topic: string;
+  title: string;
+  detail: string;
+  suggestion: string | null;
+} {
+  const severity = String(f.severity ?? f.level ?? "info").toLowerCase();
+  const topic = String(f.id ?? f.topic ?? f.code ?? "诊断");
+  const rawTitle = String(f.what ?? f.title ?? f.summary ?? f.message ?? topic);
+  const rawMsg = String(f.message ?? f.detail ?? f.why ?? "");
+  const suggestion = f.suggestion
+    ? String(f.suggestion)
+    : f.fix
+      ? String(f.fix)
+      : null;
+
+  const combined = `${topic} ${rawTitle} ${rawMsg}`;
+  const matched = FINDING_ZH.find(([re]) => re.test(combined));
+  const title = matched ? matched[1] : rawTitle;
+  const detail =
+    rawTitle !== title
+      ? rawMsg
+        ? `${rawTitle} — ${rawMsg}`
+        : rawTitle
+      : rawMsg && rawMsg !== rawTitle
+        ? rawMsg
+        : rawTitle;
+  return { severity, topic, title, detail, suggestion };
+}

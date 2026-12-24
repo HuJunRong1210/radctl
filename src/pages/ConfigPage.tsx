@@ -6,9 +6,13 @@ import {
   configLoad,
   configRestore,
   configSave,
+  gpuList,
+  modelsScan,
   type BackupInfo,
   type CheckResult,
   type ConfigLoad,
+  type GpuInfo,
+  type RadModelInfo,
 } from "../lib/ipc";
 import {
   applyForm,
@@ -32,6 +36,8 @@ export default function ConfigPage() {
   const [origForm, setOrigForm] = useState<FormState | null>(null);
   const [unknowns, setUnknowns] = useState<Unknowns>({});
   const [baseYaml, setBaseYaml] = useState("");
+  const [gpus, setGpus] = useState<GpuInfo[]>([]);
+  const [localModels, setLocalModels] = useState<RadModelInfo[]>([]);
 
   const refreshBackups = () =>
     configBackups().then(setBackups).catch(() => {});
@@ -72,6 +78,8 @@ export default function ConfigPage() {
 
   useEffect(() => {
     loadFromDisk();
+    gpuList().then(setGpus).catch(() => {});
+    modelsScan().then(setLocalModels).catch(() => {});
   }, []);
 
   const doCheck = async () => {
@@ -93,6 +101,7 @@ export default function ConfigPage() {
       setMsg({ ok: false, text: "YAML 解析失败，无法进入表单模式，请先在 YAML 模式修正语法。" });
       return;
     }
+    setMsg(null);
     setMode("form");
   };
 
@@ -111,6 +120,7 @@ export default function ConfigPage() {
         setCheck(null);
       }
     }
+    setMsg(null);
     setMode("yaml");
   };
 
@@ -259,6 +269,8 @@ export default function ConfigPage() {
           <ConfigForm
             form={form}
             unknowns={unknowns}
+            gpus={gpus}
+            localModels={localModels}
             onChange={(next) => setForm(next)}
           />
         ) : (
