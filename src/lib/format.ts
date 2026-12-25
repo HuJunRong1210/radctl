@@ -20,6 +20,34 @@ export function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** 展示用模型名：去除目录前缀与 .rad 扩展名，避免与槽位名混淆。 */
+export function displayModelName(pathOrName: string | null | undefined): string {
+  if (!pathOrName) return "";
+  return baseName(pathOrName).replace(/\.rad$/i, "");
+}
+
+/**
+ * 判断模型是否受当前 KVMem 后端（radiance 2.2.0：仅 qwen35 插件）支持。
+ * 优先使用 rad-info 解析出的 architecture，缺失时按文件名保守判断。
+ */
+export function isKvmemModelSupported(
+  architecture: string | null | undefined,
+  nameOrPath?: string | null,
+): boolean {
+  const arch = (architecture ?? "").trim().toLowerCase();
+  if (arch) {
+    return arch.startsWith("qwen35") || arch.startsWith("qwen3_5") || arch.startsWith("qwen3.5");
+  }
+  const s = (nameOrPath ?? "").toLowerCase();
+  if (s.includes("qwen4")) return false;
+  return (
+    s.includes("qwen3.5") ||
+    s.includes("qwen35") ||
+    s.includes("qwen3.8") ||
+    s.includes("qwen38")
+  );
+}
+
 export function parseCardList(raw: string | undefined): number[] {
   if (!raw) return [];
   const cleaned = raw.replace(/[\[\]\s]/g, "");

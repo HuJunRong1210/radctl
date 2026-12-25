@@ -9,15 +9,20 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  configLoad,
   getServerStatus,
   healthLast,
   onHealth,
   onLoadProgress,
   onServerState,
+  runtimeDiagnostics,
+  settingsLoad,
   type HealthPayload,
   type LoadProgress,
   type ServerStatus,
 } from "./lib/ipc";
+import { extractForm } from "./lib/radyaml";
+import { displayModelName } from "./lib/format";
 import ServicePage from "./pages/ServicePage";
 import ModelsPage from "./pages/ModelsPage";
 import ConfigPage from "./pages/ConfigPage";
@@ -47,6 +52,7 @@ export default function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
+  const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem"; label: string } | null>(null);
 
   useEffect(() => {
     getServerStatus().then(setStatus).catch(() => {});
@@ -69,6 +75,37 @@ export default function App() {
   const phase = status?.phase ?? "offline";
   const phaseInfo = PHASE_LABEL[phase] ?? PHASE_LABEL.offline;
   const online = health?.online ?? false;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const s = await settingsLoad();
+        const mode: "standard" | "kvmem" =
+          (status?.engine_mode ?? s.engine_mode) === "kvmem" ? "kvmem" : "standard";
+        let label = "";
+        if (mode === "kvmem") {
+          label = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "未选模型";
+        } else {
+          const cfg = await configLoad().catch(() => null);
+          const first = cfg ? extractForm(cfg.yaml).form?.models[0] : undefined;
+          label = displayModelName(first?.fields["model"]) || first?.name || "";
+        }
+        if (!label && online) {
+          const d = await runtimeDiagnostics().catch(() => null);
+          const id = (d?.models as { data?: Array<{ id?: string }> } | null)?.data?.[0]?.id;
+          if (id) label = id;
+        }
+        if (!label) label = "未配置模型";
+        if (!cancelled) setHeaderModel({ mode, label });
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [online, status?.engine_mode, status?.phase, page]);
   const loadPct =
     loadProgress?.frac != null
       ? Math.min(100, Math.round(loadProgress.frac * 100))
@@ -107,7 +144,7 @@ export default function App() {
           ))}
         </nav>
         <div className="mt-auto px-4 py-3 text-[11px] text-slate-500">
-          radiance 控制台 · v0.2.0
+          radiance 控制台 · v0.2.2
         </div>
       </aside>
 
@@ -118,6 +155,24 @@ export default function App() {
           <span className="text-sm font-medium text-slate-300">
             {nav.find((n) => n.id === page)?.label}
           </span>
+          {headerModel && (
+            <span
+              className="hidden items-center gap-1.5 rounded border border-ink-700 bg-ink-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:flex"
+              title={`${headerModel.mode === "kvmem" ? "KVMem 256K" : "标准 Radiance"} · ${headerModel.label}`}
+            >
+              <span
+                className={
+                  headerModel.mode === "kvmem" ? "text-accent" : "text-slate-400"
+                }
+              >
+                {headerModel.mode === "kvmem" ? "⚡ KVMem" : "标准"}
+              </span>
+              <span className="text-ink-600">·</span>
+              <span className="max-w-[260px] truncate text-slate-200">
+                {headerModel.label}
+              </span>
+            </span>
+          )}
           <div className="ml-auto flex items-center gap-2">
             {status?.pid != null && (
               <span className="rounded bg-ink-800 px-2 py-0.5 text-[11px] text-slate-400">

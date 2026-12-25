@@ -31,10 +31,14 @@ import {
 import { applyForm, extractForm } from "../lib/radyaml";
 import {
   applyPresetToModelFields,
+  displayModelName,
   emptyPreset,
   fmtBytes,
   fmtNum,
+  isKvmemModelSupported,
 } from "../lib/format";
+import { Select } from "../components/ui";
+import { useToast } from "../components/Toast";
 
 interface Props {
   status: ServerStatus | null;
@@ -42,6 +46,7 @@ interface Props {
 }
 
 export default function ModelsPage({ status, onGoConfig }: Props) {
+  const gToast = useToast();
   const [settings, setSettings] = useState<RadctlSettings | null>(null);
   const [models, setModels] = useState<RadModelInfo[]>([]);
   const [extraPaths, setExtraPaths] = useState<string[]>([]);
@@ -237,7 +242,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         throw new Error(applied.errors.join("；"));
       }
       await configSave(applied.yaml);
-      if (settings) {
+      if (settings && isKvmemModelSupported(m.architecture, m.path)) {
         const nextSettings: RadctlSettings = {
           ...settings,
           kvmem: { ...settings.kvmem, model_path: m.path },
@@ -251,18 +256,17 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         );
         if (running) await serverRestart();
         else await serverStart();
-        setMsg({
-          ok: true,
-          text: `已切换到 ${m.name}（槽位 ${activeSlot}）并触发${running ? "重启" : "启动"}`,
-        });
+        const text = `已切换到 ${m.name}（槽位 ${activeSlot}）并触发${running ? "重启" : "启动"}`;
+        setMsg({ ok: true, text });
+        gToast.ok(text);
       } else {
-        setMsg({
-          ok: true,
-          text: `已写入 radiance.yaml（槽位 ${activeSlot} → ${m.name}），通过 --check 并已备份`,
-        });
+        const text = `已写入 radiance.yaml（槽位 ${activeSlot} → ${m.name}），通过 --check 并已备份`;
+        setMsg({ ok: true, text });
+        gToast.ok(text);
       }
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
+      gToast.error(String(e));
     } finally {
       setBusy(false);
     }
@@ -287,20 +291,20 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {slots.length > 0 && (
-            <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              目标槽位
-              <select
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span>标准槽位</span>
+              <Select
+                size="xs"
                 value={activeSlot}
-                onChange={(e) => setActiveSlot(e.target.value)}
-                className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none"
-              >
-                {slots.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setActiveSlot}
+                options={slots.map((s) => ({
+                  value: s.name,
+                  label: s.name,
+                  sublabel: displayModelName(s.modelPath),
+                }))}
+                className="min-w-[110px]"
+              />
+            </div>
           )}
           <button
             onClick={pickSingleFile}
@@ -390,14 +394,24 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {models.map((m) => {
-            const isActive = currentPath === m.path;
+            const isStdActive = currentPath === m.path;
+            const isKvBound = settings?.kvmem?.model_path === m.path;
+            const effMode =
+              (status?.engine_mode ?? settings?.engine_mode) === "kvmem"
+                ? "kvmem"
+                : "standard";
+            const isRunningThis =
+              status?.phase === "running" &&
+              ((effMode === "kvmem" && isKvBound) ||
+                (effMode === "standard" && isStdActive));
+            const isActive = effMode === "kvmem" ? isKvBound : isStdActive;
             const hasPreset = Boolean(settings?.presets[m.path]);
             const editing = editingPath === m.path;
             return (
               <div
                 key={m.path}
                 className={`rounded-lg border p-3.5 transition-colors ${
-                  isActive
+                  isRunningThis || isActive
                     ? "border-accent/60 bg-ink-900"
                     : "border-ink-800 bg-ink-900"
                 }`}
@@ -406,11 +420,21 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate font-mono text-sm font-semibold text-slate-100">
-                        {m.name}
+                        {displayModelName(m.name)}
                       </span>
-                      {isActive && (
+                      {isRunningThis && (
+                        <span className="rounded bg-ok/20 px-1.5 py-0.5 text-[10px] font-medium text-ok">
+                          运行中
+                        </span>
+                      )}
+                      {isStdActive && (
                         <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                          当前 ({activeSlot})
+                          标准 · {activeSlot}
+                        </span>
+                      )}
+                      {isKvBound && (
+                        <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                          KVMem 绑定
                         </span>
                       )}
                       {hasPreset && (
@@ -714,21 +738,19 @@ function PresetSelect({
   onChange: (v: string) => void;
 }) {
   return (
-    <label className="flex flex-col gap-0.5">
+    <div className="flex flex-col gap-0.5">
       <span className="truncate font-mono text-[10px] text-slate-500">{label}</span>
-      <select
+      <Select
+        size="xs"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="rounded border border-ink-700 bg-[#070b12] px-1.5 py-1 font-mono text-[11px] text-slate-200 outline-none"
-      >
-        <option value="">（不覆盖）</option>
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
-    </label>
+        onChange={onChange}
+        options={[
+          { value: "", label: "（不覆盖）" },
+          ...options.map((o) => ({ value: o, label: o })),
+        ]}
+        className="w-full"
+      />
+    </div>
   );
 }
 

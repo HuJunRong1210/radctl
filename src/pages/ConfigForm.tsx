@@ -12,7 +12,8 @@ import {
   type Unknowns,
 } from "../lib/radyaml";
 import { modelPickFile, type GpuInfo, type RadModelInfo } from "../lib/ipc";
-import { fmtBytes, formatCardList, parseCardList } from "../lib/format";
+import { displayModelName, fmtBytes, formatCardList, parseCardList } from "../lib/format";
+import { Checkbox, Select, Toggle } from "../components/ui";
 
 interface Props {
   form: FormState;
@@ -170,26 +171,22 @@ export default function ConfigForm({
                     g.index,
                   );
                   return (
-                    <label
+                    <Checkbox
                       key={g.index}
-                      className={`flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-[11px] transition-colors ${
+                      checked={selected}
+                      onChange={() =>
+                        setField(
+                          "memory",
+                          "cards",
+                          toggleCard(form.memory["cards"] ?? "", g.index),
+                        )
+                      }
+                      className={`rounded border px-2.5 py-1.5 text-[11px] transition-colors ${
                         selected
                           ? "border-accent/60 bg-accent/10 text-slate-100"
                           : "border-ink-700 bg-[#070b12] text-slate-400 hover:border-ink-600"
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() =>
-                          setField(
-                            "memory",
-                            "cards",
-                            toggleCard(form.memory["cards"] ?? "", g.index),
-                          )
-                        }
-                        className="accent-[#4f8cff]"
-                      />
                       <span>
                         <span className="font-mono font-semibold">
                           GPU{g.index}
@@ -198,7 +195,7 @@ export default function ConfigForm({
                         {g.rebar_on ? " · ReBAR" : ""}
                         {g.temp_c != null ? ` · ${g.temp_c.toFixed(0)}°C` : ""}
                       </span>
-                    </label>
+                    </Checkbox>
                   );
                 })}
               </div>
@@ -287,21 +284,20 @@ export default function ConfigForm({
                       <FolderOpen size={12} /> 浏览…
                     </button>
                     {localModels.length > 0 && (
-                      <select
+                      <Select
+                        size="xs"
                         value=""
-                        onChange={(e) => {
-                          if (e.target.value)
-                            setModelField(i, "model", e.target.value);
+                        placeholder="从模型库选…"
+                        onChange={(v) => {
+                          if (v) setModelField(i, "model", v);
                         }}
-                        className="h-[26px] max-w-[220px] rounded border border-ink-700 bg-[#070b12] px-2 font-mono text-[11px] text-slate-300 outline-none"
-                      >
-                        <option value="">从模型库选…</option>
-                        {localModels.map((lm) => (
-                          <option key={lm.path} value={lm.path}>
-                            {lm.name} ({fmtBytes(lm.file_size)})
-                          </option>
-                        ))}
-                      </select>
+                        options={localModels.map((lm) => ({
+                          value: lm.path,
+                          label: displayModelName(lm.name),
+                          sublabel: `${fmtBytes(lm.file_size)}${lm.architecture ? ` · ${lm.architecture}` : ""}`,
+                        }))}
+                        className="max-w-[220px]"
+                      />
                     )}
                   </div>
 
@@ -346,31 +342,27 @@ export default function ConfigForm({
                                 m.fields["cards"],
                               ).includes(g.index);
                               return (
-                                <label
+                                <Checkbox
                                   key={g.index}
-                                  className={`flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-[10px] ${
+                                  checked={sel}
+                                  onChange={() =>
+                                    setModelField(
+                                      i,
+                                      "cards",
+                                      toggleCard(
+                                        m.fields["cards"] ?? "",
+                                        g.index,
+                                      ),
+                                    )
+                                  }
+                                  className={`rounded border px-2 py-1 text-[10px] ${
                                     sel
                                       ? "border-accent/60 bg-accent/10 text-slate-200"
                                       : "border-ink-700 bg-[#070b12] text-slate-500"
                                   }`}
                                 >
-                                  <input
-                                    type="checkbox"
-                                    checked={sel}
-                                    onChange={() =>
-                                      setModelField(
-                                        i,
-                                        "cards",
-                                        toggleCard(
-                                          m.fields["cards"] ?? "",
-                                          g.index,
-                                        ),
-                                      )
-                                    }
-                                    className="accent-[#4f8cff]"
-                                  />
                                   GPU{g.index} ({fmtBytes(g.vram_total)})
-                                </label>
+                                </Checkbox>
                               );
                             })}
                           </div>
@@ -439,42 +431,40 @@ export default function ConfigForm({
                     }
                     className="w-28 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-accent outline-none"
                   />
-                  <select
+                  <Select
+                    size="xs"
                     value={g.type}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       updateGroup(gi, {
                         ...g,
-                        type: e.target.value as "together" | "exclusive",
+                        type: v as "together" | "exclusive",
                       })
                     }
-                    className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 text-[11px] text-slate-200 outline-none"
-                  >
-                    <option value="together">together（共存）</option>
-                    <option value="exclusive">exclusive（互斥）</option>
-                  </select>
+                    options={[
+                      { value: "together", label: "together（共存）" },
+                      { value: "exclusive", label: "exclusive（互斥）" },
+                    ]}
+                    className="min-w-[140px]"
+                  />
                   <div className="flex flex-wrap gap-1.5">
                     {form.models.map((m) => {
                       const checked = g.models.includes(m.name);
                       return (
-                        <label
+                        <Checkbox
                           key={m.name}
-                          className="flex cursor-pointer items-center gap-1 rounded bg-ink-800 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+                          checked={checked}
+                          onChange={() =>
+                            updateGroup(gi, {
+                              ...g,
+                              models: checked
+                                ? g.models.filter((x) => x !== m.name)
+                                : [...g.models, m.name],
+                            })
+                          }
+                          className="rounded bg-ink-800 px-2 py-0.5 font-mono text-[11px] text-slate-300"
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              updateGroup(gi, {
-                                ...g,
-                                models: checked
-                                  ? g.models.filter((x) => x !== m.name)
-                                  : [...g.models, m.name],
-                              })
-                            }
-                            className="accent-[#4f8cff]"
-                          />
                           {m.name}
-                        </label>
+                        </Checkbox>
                       );
                     })}
                   </div>
@@ -552,37 +542,24 @@ function Field({
         {spec.label}
       </span>
       {spec.kind === "bool" ? (
-        <label className="flex h-[26px] cursor-pointer items-center gap-2 text-xs text-slate-300">
-          <input
-            type="checkbox"
+        <div className="flex h-[26px] items-center">
+          <Toggle
             checked={value === "true"}
-            onChange={(e) => onChange(e.target.checked ? "true" : "false")}
-            className="h-3.5 w-3.5 accent-[#4f8cff]"
-          />
-          {value === "true" ? "开启" : "关闭"}
-        </label>
-      ) : spec.kind === "select" ? (
-        <div className="relative">
-          <select
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            className={
-              inputCls +
-              " cursor-pointer appearance-none bg-[#070b12] pr-7 text-slate-200"
-            }
-          >
-            <option value="">（默认）</option>
-            {spec.options!.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-          <ChevronDown
-            size={13}
-            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-slate-500"
+            onChange={(checked) => onChange(checked ? "true" : "false")}
+            label={value === "true" ? "开启" : "关闭"}
           />
         </div>
+      ) : spec.kind === "select" ? (
+        <Select
+          size="xs"
+          value={value}
+          onChange={onChange}
+          options={[
+            { value: "", label: "（默认）" },
+            ...spec.options!.map((o) => ({ value: o, label: o })),
+          ]}
+          className="w-full"
+        />
       ) : (
         <input
           type={spec.kind === "number" ? "number" : "text"}

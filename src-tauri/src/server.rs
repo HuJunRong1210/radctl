@@ -158,6 +158,41 @@ pub fn build_kvmem_args(kv: &KvmemSettings, fallback_model: Option<(String, Stri
     Ok(args)
 }
 
+/// 读取 `<radiance_home>/architectures/*.so` 的架构前缀（如 `qwen35_w8a8.so` -> `qwen35`）。
+pub fn list_kvmem_arch_prefixes(radiance_home: &str) -> Vec<String> {
+    let dir = Path::new(radiance_home).join("architectures");
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("so") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let prefix = stem.split('_').next().unwrap_or(stem).to_lowercase();
+        if !prefix.is_empty() && !out.contains(&prefix) {
+            out.push(prefix);
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn is_arch_supported_by_kvmem(arch: &str, prefixes: &[String]) -> bool {
+    if prefixes.is_empty() {
+        return true;
+    }
+    let a = arch.trim().to_lowercase();
+    if a.is_empty() {
+        return true;
+    }
+    prefixes.iter().any(|p| a == *p || a.starts_with(p))
+}
+
 fn read_addr_from_yaml(config: &str) -> (String, u16) {
     std::fs::read_to_string(config)
         .ok()
@@ -422,6 +457,27 @@ impl ServerManager {
                     return Err(e);
                 }
             };
+            // 启动前检查 KVMem 架构插件兼容性（避免 qwen4exp 等直接启动后报 plugin 错误）
+            let kv_model_path = args.get(1).cloned().unwrap_or_default();
+            let prefixes = list_kvmem_arch_prefixes(&kv.radiance_home);
+            if !kv_model_path.is_empty() && !prefixes.is_empty() {
+                let p_clone = kv_model_path.clone();
+                let info = tokio::task::spawn_blocking(move || {
+                    crate::models::inspect_rad(Path::new(&p_clone))
+                })
+                .await
+                .ok();
+                if let Some(arch) = info.and_then(|i| i.architecture) {
+                    if !is_arch_supported_by_kvmem(&arch, &prefixes) {
+                        let msg = format!(
+                            "KVMem 模式不支持模型架构 '{arch}'（当前 KVMem 仅提供插件: {}）。请将 KVMem 模型切回 qwen3.5/qwen3.8，或切换到「标准 · Radiance」模式运行该模型。",
+                            prefixes.join(", ")
+                        );
+                        self.fail(&app, &msg);
+                        return Err(msg);
+                    }
+                }
+            }
             let ld = match std::env::var("LD_LIBRARY_PATH") {
                 Ok(existing) if !existing.is_empty() => {
                     format!("{}/lib:{}/llvm/lib:{existing}", kv.rocm_path, kv.rocm_path)
@@ -980,5 +1036,23 @@ mod tests {
         )));
         assert!(!matches_engine_exe(Path::new("/usr/bin/radctl")));
         assert!(!matches_engine_exe(Path::new("/usr/bin/bash")));
+    }
+
+    #[test]
+    fn kvmem_arch_guard_filters_qwen4exp() {
+        let prefixes = vec!["qwen35".to_string()];
+        assert!(is_arch_supported_by_kvmem("qwen35", &prefixes));
+        assert!(is_arch_supported_by_kvmem("Qwen35", &prefixes));
+        assert!(!is_arch_supported_by_kvmem("qwen4exp", &prefixes));
+        assert!(is_arch_supported_by_kvmem("qwen4exp", &[]));
+
+        let dir = std::env::temp_dir().join(format!("radctl-kvarch-{}", std::process::id()));
+        let arch_dir = dir.join("architectures");
+        std::fs::create_dir_all(&arch_dir).unwrap();
+        std::fs::write(arch_dir.join("qwen35_w8a8.so"), b"").unwrap();
+        std::fs::write(arch_dir.join("qwen35_fp8.so"), b"").unwrap();
+        let found = list_kvmem_arch_prefixes(&dir.display().to_string());
+        assert_eq!(found, vec!["qwen35".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

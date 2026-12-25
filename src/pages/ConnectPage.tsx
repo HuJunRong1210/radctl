@@ -9,7 +9,9 @@ import {
   type ServerStatus,
 } from "../lib/ipc";
 import { extractForm } from "../lib/radyaml";
-import { fmtNum } from "../lib/format";
+import { displayModelName, fmtNum } from "../lib/format";
+import { PillToggle, Toggle } from "../components/ui";
+import { useToast } from "../components/Toast";
 
 export default function ConnectPage({
   status,
@@ -18,6 +20,7 @@ export default function ConnectPage({
   status: ServerStatus | null;
   online: boolean;
 }) {
+  const gToast = useToast();
   const [modelId, setModelId] = useState("qwen38");
   const [displayName, setDisplayName] = useState("Qwen3.8 27B IQ3R v4 (Local)");
   const [contextLimit, setContextLimit] = useState(70000);
@@ -37,12 +40,17 @@ export default function ConnectPage({
     let isKvmem = false;
     try {
       const s = await settingsLoad();
-      if (s.engine_mode === "kvmem") {
+      const effMode =
+        (status?.engine_mode ?? s.engine_mode) === "kvmem"
+          ? "kvmem"
+          : "standard";
+      if (effMode === "kvmem") {
         isKvmem = true;
         setModelId(s.kvmem.model_name || "qwen38");
         setContextLimit(s.kvmem.max_model_len || 262144);
         setHasImage(false);
-        setDisplayName(`${s.kvmem.model_name || "qwen38"} (KVMem 256K)`);
+        const dn = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "qwen38";
+        setDisplayName(`${dn} (KVMem 256K)`);
       }
     } catch {
       // ignore
@@ -94,7 +102,7 @@ export default function ConnectPage({
 
   useEffect(() => {
     autoDetect();
-  }, [online]);
+  }, [online, status?.engine_mode]);
 
   const toggleEffort = (e: string) =>
     setEfforts((prev) =>
@@ -113,12 +121,12 @@ export default function ConnectPage({
         hasImage,
         reasoningEfforts: efforts,
       });
-      setMsg({
-        ok: true,
-        text: `已安全合并写入 ${path}（原文件已自动备份为 .bak-<时间戳>），重启 OpenCode 即可生效。`,
-      });
+      const text = `已安全合并写入 ${path}（原文件已自动备份为 .bak-<时间戳>），重启 OpenCode 即可生效。`;
+      setMsg({ ok: true, text });
+      gToast.ok("已同步 OpenCode 配置（原文件已备份）");
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
+      gToast.error(String(e));
     } finally {
       setBusy(false);
     }
@@ -227,27 +235,21 @@ Context  : ${contextLimit}`;
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300">
-          <label className="flex cursor-pointer items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={hasImage}
-              onChange={(e) => setHasImage(e.target.checked)}
-              className="accent-[#4f8cff]"
-            />
-            支持图片输入 (vision)
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-500">推理档位:</span>
+          <Toggle
+            checked={hasImage}
+            onChange={setHasImage}
+            label="支持图片输入 (vision)"
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 text-slate-500">推理档位:</span>
             {["none", "minimal", "low", "medium", "high", "xhigh"].map((e) => (
-              <label key={e} className="flex cursor-pointer items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={efforts.includes(e)}
-                  onChange={() => toggleEffort(e)}
-                  className="accent-[#4f8cff]"
-                />
+              <PillToggle
+                key={e}
+                active={efforts.includes(e)}
+                onClick={() => toggleEffort(e)}
+              >
                 {e}
-              </label>
+              </PillToggle>
             ))}
           </div>
           <button

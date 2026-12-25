@@ -26,6 +26,7 @@ import {
   memoryFlushSwap,
   memoryInspect,
   modelPickFile,
+  modelsScan,
   onTuneDone,
   onTuneLog,
   processStopGraceful,
@@ -36,12 +37,20 @@ import {
   type BenchResult,
   type EnvCheckItem,
   type MemoryReport,
+  type RadModelInfo,
   type RuntimeDiagnostics,
   type TuneLogLine,
   type TuneStatus,
 } from "../lib/ipc";
 import { extractForm } from "../lib/radyaml";
-import { fmtBytes, fmtNum, translateFinding } from "../lib/format";
+import {
+  displayModelName,
+  fmtBytes,
+  fmtNum,
+  translateFinding,
+} from "../lib/format";
+import { NumberInput, Select } from "../components/ui";
+import { useToast } from "../components/Toast";
 
 const BENCH_STORAGE_KEY = "radctl_bench_history_v1";
 
@@ -75,7 +84,9 @@ function loadBenchHistory(): BenchResult[] {
 }
 
 export default function TunePage({ online }: { online: boolean }) {
+  const gToast = useToast();
   const [checks, setChecks] = useState<EnvCheckItem[]>([]);
+  const [localModels, setLocalModels] = useState<RadModelInfo[]>([]);
   const [diag, setDiag] = useState<RuntimeDiagnostics | null>(null);
   const [mem, setMem] = useState<MemoryReport | null>(null);
   const [memBusy, setMemBusy] = useState(false);
@@ -110,18 +121,20 @@ export default function TunePage({ online }: { online: boolean }) {
   const [dashErr, setDashErr] = useState<string | null>(null);
 
   const refreshAll = async () => {
-    const [c, ts, d, opened, m] = await Promise.all([
+    const [c, ts, d, opened, m, scanned] = await Promise.all([
       envCheck().catch(() => []),
       tuneStatus().catch(() => null),
       runtimeDiagnostics().catch(() => null),
       dashboardOpened().catch(() => false),
       memoryInspect().catch(() => null),
+      modelsScan().catch(() => [] as RadModelInfo[]),
     ]);
     setChecks(c);
     setTStatus(ts);
     setDiag(d);
     setDashOpened(opened);
     setMem(m);
+    setLocalModels(scanned);
   };
 
   const runMemAction = async (fn: () => Promise<string>) => {
@@ -130,9 +143,11 @@ export default function TunePage({ online }: { online: boolean }) {
     try {
       const text = await fn();
       setMemMsg({ ok: true, text });
+      gToast.ok(text);
       setMem(await memoryInspect().catch(() => null));
     } catch (e) {
       setMemMsg({ ok: false, text: String(e) });
+      gToast.error(String(e));
     } finally {
       setMemBusy(false);
     }
@@ -263,6 +278,49 @@ export default function TunePage({ online }: { online: boolean }) {
     }
   };
 
+  const copyDiagSummary = () => {
+    const lines = [
+      "### radctl 诊断摘要",
+      `- 在线状态: ${online ? "在线" : "离线"}`,
+      `- 调优缓存: ${tStatus?.total_rows ?? 0} 条 (${tStatus?.files.length ?? 0} 文件)`,
+    ];
+    if (mem) {
+      lines.push(
+        `- 内存: 总计 ${fmtBytes(mem.mem_total)} / 可用 ${fmtBytes(mem.mem_available)} / Swap 已用 ${fmtBytes(mem.swap_used)} / KFD 进程 ${mem.kfd_pids.length}`,
+      );
+      for (const g of mem.gpus) {
+        lines.push(
+          `- GPU${g.index}: ${g.name} · VRAM ${fmtBytes(g.vram_used)} / ${fmtBytes(g.vram_total)}${g.rebar_on ? " · ReBAR" : ""}`,
+        );
+      }
+    }
+    if (checks.length > 0) {
+      lines.push("", "#### 环境检查");
+      for (const c of checks) {
+        lines.push(`- ${c.ok ? "[OK]" : "[WARN]"} ${c.label}: ${c.value}`);
+      }
+    }
+    if (diag?.vram) {
+      lines.push(
+        "",
+        "#### /diagnostics 显存预算",
+        `- 可用 KV Tokens: ${diag.vram.kv_tokens != null ? fmtNum(diag.vram.kv_tokens) : "—"}`,
+        `- 原始说明: ${diag.vram.raw_text}`,
+      );
+    }
+    if (Array.isArray(diag?.findings) && diag.findings.length > 0) {
+      lines.push("", "#### Findings");
+      for (const f of diag.findings) {
+        const t = translateFinding(f);
+        lines.push(`- [${t.severity}] ${t.topic}: ${t.title}`);
+      }
+    }
+    navigator.clipboard
+      ?.writeText(lines.join("\n"))
+      .then(() => gToast.ok("已复制诊断摘要（Markdown）"))
+      .catch((e) => gToast.error(`复制失败: ${e}`));
+  };
+
   const vram = diag?.vram ?? null;
   const vramTotal =
     vram?.total_bytes && vram.total_bytes > 0
@@ -294,6 +352,13 @@ export default function TunePage({ online }: { online: boolean }) {
               <XCircle size={12} /> 关闭窗口
             </button>
           )}
+          <button
+            onClick={copyDiagSummary}
+            className="flex items-center gap-1 rounded bg-ink-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-ink-700"
+            title="复制包含硬件、环境检查与 /diagnostics 的 Markdown 摘要"
+          >
+            <Copy size={12} /> 复制诊断摘要
+          </button>
           <button
             onClick={refreshAll}
             className="flex items-center gap-1 rounded bg-ink-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-ink-700"
@@ -691,53 +756,102 @@ export default function TunePage({ online }: { online: boolean }) {
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="flex gap-1.5 sm:col-span-6">
-            <input
-              value={tuneModel}
-              onChange={(e) => setTuneModel(e.target.value)}
-              placeholder="/path/to/model.rad"
-              className="min-w-0 flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
-            />
+          <div className="flex gap-1.5 sm:col-span-5">
+            {localModels.length > 0 ? (
+              <Select
+                size="xs"
+                value={tuneModel}
+                placeholder="从模型库选择 .rad…"
+                onChange={(v) => {
+                  setTuneModel(v);
+                  const m = localModels.find((x) => x.path === v);
+                  if (m?.architecture === "qwen4exp") {
+                    setTuneCtx(131072);
+                    setTuneMaxTok(256);
+                    setTuneKv("i8");
+                  } else if (m?.architecture === "qwen35") {
+                    setTuneCtx(71680);
+                    setTuneMaxTok(512);
+                    setTuneKv("i8");
+                  } else if (m?.n_ctx_train) {
+                    setTuneCtx(Math.min(m.n_ctx_train, 131072));
+                  }
+                }}
+                options={[
+                  ...(tuneModel && !localModels.some((m) => m.path === tuneModel)
+                    ? [{ value: tuneModel, label: displayModelName(tuneModel) }]
+                    : []),
+                  ...localModels.map((m) => ({
+                    value: m.path,
+                    label: displayModelName(m.name),
+                    sublabel: `${fmtBytes(m.file_size)}${m.architecture ? ` · ${m.architecture}` : ""}`,
+                  })),
+                ]}
+                className="min-w-0 flex-1"
+              />
+            ) : (
+              <input
+                value={tuneModel}
+                onChange={(e) => setTuneModel(e.target.value)}
+                placeholder="/path/to/model.rad"
+                className="min-w-0 flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
+              />
+            )}
             <button
               onClick={async () => {
                 const p = await modelPickFile().catch(() => null);
                 if (p) setTuneModel(p);
               }}
-              className="rounded bg-ink-800 px-2 py-1 text-xs text-slate-300 hover:bg-ink-700"
+              className="shrink-0 rounded bg-ink-800 px-2 py-1 text-xs text-slate-300 hover:bg-ink-700"
             >
               浏览…
             </button>
           </div>
-          <input
-            type="number"
-            value={tuneCtx}
-            onChange={(e) => setTuneCtx(Number(e.target.value) || 0)}
-            title="max-ctx"
-            placeholder="max-ctx"
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-2"
-          />
-          <input
-            type="number"
-            value={tuneMaxTok}
-            onChange={(e) => setTuneMaxTok(Number(e.target.value) || 0)}
-            title="max-tok"
-            placeholder="max-tok"
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
-          />
-          <select
+          <div className="sm:col-span-3">
+            <NumberInput
+              value={tuneCtx}
+              step={8192}
+              min={4096}
+              title="max-ctx"
+              placeholder="max-ctx"
+              onChange={setTuneCtx}
+              quickValues={[
+                { label: "64K", value: 65536 },
+                { label: "70K", value: 71680 },
+                { label: "128K", value: 131072 },
+              ]}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <NumberInput
+              value={tuneMaxTok}
+              step={128}
+              min={64}
+              title="max-tok"
+              placeholder="max-tok"
+              onChange={setTuneMaxTok}
+              quickValues={[
+                { label: "256", value: 256 },
+                { label: "512", value: 512 },
+              ]}
+            />
+          </div>
+          <Select
+            size="xs"
             value={tuneKv}
-            onChange={(e) => setTuneKv(e.target.value as "i8" | "bf16")}
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
-          >
-            <option value="i8">i8</option>
-            <option value="bf16">bf16</option>
-          </select>
+            onChange={(v) => setTuneKv(v as "i8" | "bf16")}
+            options={[
+              { value: "i8", label: "i8" },
+              { value: "bf16", label: "bf16" },
+            ]}
+            className="sm:col-span-1"
+          />
           <button
             onClick={startTune}
             disabled={tuning}
-            className="flex items-center justify-center gap-1 rounded bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40 sm:col-span-2"
+            className="flex h-[26px] items-center justify-center gap-1 rounded bg-accent/20 px-2.5 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40 sm:col-span-1"
           >
-            <Play size={12} /> {tuning ? "调优中…" : "开始调优"}
+            <Play size={12} /> {tuning ? "中…" : "调优"}
           </button>
         </div>
         <div className="mt-1.5 text-[10px] text-slate-500">

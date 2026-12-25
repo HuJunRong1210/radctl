@@ -22,8 +22,10 @@ import {
   type Unknowns,
 } from "../lib/radyaml";
 import ConfigForm from "./ConfigForm";
+import { useToast } from "../components/Toast";
 
 export default function ConfigPage() {
+  const gToast = useToast();
   const [data, setData] = useState<ConfigLoad | null>(null);
   const [yaml, setYaml] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -148,9 +150,11 @@ export default function ConfigPage() {
         ok: true,
         text: `已保存（自动备份 + 校验通过）。若服务在运行，请点「服务」页重启生效。`,
       });
+      gToast.ok("配置已保存（校验通过 + 已自动备份）");
       await refreshBackups();
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
+      gToast.error(String(e));
     } finally {
       setBusy("");
     }
@@ -167,9 +171,11 @@ export default function ConfigPage() {
       setCheck(null);
       if (!refreshFormFrom(d.yaml)) setMode("yaml");
       setMsg({ ok: true, text: `已从备份恢复：${p}` });
+      gToast.ok("已从备份恢复配置");
       await refreshBackups();
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
+      gToast.error(String(e));
     } finally {
       setBusy("");
     }
