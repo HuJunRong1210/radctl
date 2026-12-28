@@ -36,32 +36,29 @@
 5 页侧栏控制台结构：
 
 1. **服务**
-   - **运行控制**：启动 / 停止 / 重启、**`标准 · Radiance` ↔ `⚡ KVMem (256K)`** 一键互斥切换（自动先停后起）
-   - **动态模型信息条**：实时展示当前模型名、架构/量化、`KV / State` 精度、上下文长度、分层模式（`expert_tiered` / `ngram:disk`）、草稿与视觉状态
-   - **启动前自检灯号**：显存空闲、内存可用、`.tune` 缓存条数；快捷按钮直达官方 Dashboard 与一键复制 API Base URL
-   - **KVMem 256K 参数卡片**：**默认关闭 SSD 溢出**（纯显存 + RAM，零 SSD 写入），支持按需勾选开启；内置实测预设按钮（`推荐 f16` / `无损 f32` / `高吞吐 512`）与低内存预警
-   - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ GPU/RAM/CPU EPP 实时遥测 + 模型快捷切换
-2. **模型库**
-   - 多目录 `.rad` 扫描与原生 `kdialog`/`zenity` 文件/目录选择器
-   - `RAD1/RAD2` 文件头声明大小与实际文件大小完整性校验（自动拦截残缺文件）
-   - `rad-info` 元信息解析（架构、量化、层数、训练上下文、MoE 专家数、视觉、DFlash2/MTP）
-   - 每模型专属预设（含 `placement`、`ngram-placement`、`host-pool-mib`、`host-headroom-mib` 等分层参数），一键安全切换并重启
+   - **三引擎互斥控制**：`标准 · Radiance`（RDNA4 `.rad` 极速）↔ `⚡ KVMem (256K)` ↔ `llama-server`（Vulkan / ROCm / CPU，支持全部 AMD 显卡与任意 `.gguf`）
+   - **全系列 AMD 显卡识别与多卡环境变量**：通过 KFD Topology `location_id` / `drm_render_minor` 精准匹配 BDF，完整识别独立显卡与核显/APU（`VRAM + GTT` 统一内存）；支持按卡勾选、`HIP_VISIBLE_DEVICES`、`HSA_OVERRIDE_GFX_VERSION`（带推荐一键填入）、`VK_ICD_FILENAMES`、`ROCM_PATH`
+   - **硬件自适应配参（「智能适配硬件」）**：按本机显存、APU 统一内存、系统 RAM、ReBAR 与显卡代际动态计算 KVMem / `llama-server` 参数，告别写死的单卡预设
+   - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
+2. **模型库（3 标签）**
+   - **本地模型**：统一扫描 `.rad` + `.gguf`（含分片 GGUF 聚合与 `mmproj` 自动关联），纯 Rust 解析 GGUF 文件头与 `RAD1/RAD2` 完整性校验；每张卡片实时显示**硬件匹配度评估**，支持一键 **「智能适配启动」**
+   - **精选目录**：内置 `.rad` 与 `.gguf` 热门模型（覆盖 6G–32G+ 与 APU），显示实测匹配度并支持一键下载或展开选择具体量化文件
+   - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，支持粘贴 `owner/repo` 或直链；内置 **`.part` 断点续传下载队列**（磁盘剩余空间预检、速度/ETA、暂停/续传、SHA-256 校验）
 3. **配置**
    - 表单 / YAML 双模式，基于 [eemeli/yaml](https://github.com/eemeli/yaml) 保留注释、键序与未知键
-   - GPU 显卡图形化勾选（单卡自动折叠多卡参数区，检测到 2+ 卡或 `RADCTL_MOCK_GPUS=2` 时自动展开）
+   - GPU 显卡图形化勾选（展示 `gfx`、`arch_family`、APU/GTT 与 ReBAR 状态）
    - 支持 `tp` / `cards` / `tp-wire` / `placement` / `ngram-placement` / `host-pool-mib` / `expert-split` / `park` / `draft-window` / `draft-hybrid-match` / `mm-max-patches` 以及 `groups`（`together` / `exclusive`）
    - **安全保存管线**：先写临时文件 → `radiance --check` 校验 → 备份 `.bak-<ts>`（留 10 份）→ 原子 `rename` 替换
 4. **调优诊断**
-   - **运行时内存与显存检测 / 清理**：RAM 分段条、Swap、VRAM、`/sys/class/kfd/kfd/proc` 真实 KFD 计算进程与 Top 12 高占用进程表；支持优雅结束本用户非受保护进程、释放引擎显存、`pkexec` 清理页面缓存及安全回刷 Swap
-   - 环境自检（`radiance` / `rad-info` / `rad-tune` / `/dev/kfd` / 选择器 / CPU EPP / `memlock` / `.tune`）
-   - 实时 `/diagnostics` 显存预算拆解分段条、实际可用 KV Tokens 大字读数及中文 `findings` 说明
-   - 一键 `rad-tune` 核函数校准（实时流式日志，写入 `~/.local/share/radiance-home/tune/`，无需 `sudo`）
-   - 内置快速测速与 `localStorage` A/B 对比历史表 + 官方 Dashboard 窗口开关
+   - **运行时内存与全部 GPU 显存检测 / 清理**：RAM 分段条、Swap、全卡 VRAM/GTT、`/sys/class/kfd/kfd/proc` 真实 KFD 计算进程与 Top 12 高占用进程表
+   - 环境自检（已识别 AMD 显卡、`radiance`、`KVMem`、`llama-server`、Vulkan ICD、`rad-info`、`rad-tune`、`/dev/kfd`、选择器、CPU EPP、`memlock`、`.tune`）
+   - 实时 `/diagnostics` 显存预算拆解分段条（`llama-server` 下优雅回退至 `/health` + `/v1/models`）
+   - 一键 `rad-tune` 核函数校准、内置快速测速与 `localStorage` A/B 对比历史表
 5. **接入**
-   - **OpenCode Desktop 一键同步**：安全合并写入 `~/.config/opencode/opencode.json`（自动备份 `.bak-<ts>`），自动从 `/v1/models` 与 `/diagnostics` 读取真实上下文上限、视觉支持与 `reasoning_efforts`
-   - 一键复制模板：Codex Desktop（`~/.codex/config.toml`）、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
+   - **OpenCode Desktop 一键同步**：适配全部 3 种引擎模式，自动从 `/v1/models`、`/diagnostics` 或 `llama-server` 参数读取上下文上限与能力，安全合并写入 `~/.config/opencode/opencode.json`
+   - 一键复制模板：Codex Desktop、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
 6. **系统托盘常驻 & 单实例**
-   - 托盘图标随状态变色，左键唤起主窗口，右键完整启停菜单；通过 `/proc/<pid>/exe` 精确匹配 `radiance` 与 `radiance-kvmem-server`（避免 Linux `comm` 15 字符截断漏检）
+   - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance`、`radiance-kvmem-server` 与 `llama-server`
 
 ---
 
@@ -120,9 +117,10 @@ RADCTL_MOCK_GPUS=2 ./src-tauri/target/release/radctl
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `RADCTL_BIN` | `which radiance` | 指定 `radiance` 可执行文件路径 |
+| `RADCTL_LLAMA_BIN` | `which llama-server` | 指定 `llama-server` 可执行文件路径（全 AMD 通用 GGUF 后端） |
 | `RADCTL_CONFIG` | `~/radiance.yaml` | 指定配置文件路径 |
 | `RADCTL_SETTINGS` | `~/.config/radctl/settings.json` | 指定 `radctl` 设置与预设文件路径 |
-| `RADCTL_MOCK_GPUS` | 未设置 | 模拟多卡数量（如 `2`），用于单卡调试多卡 UI |
+| `RADCTL_MOCK_GPUS` | 未设置 | 模拟显卡环境：`2`（双卡）/ `mixed`（混合多卡+核显）/ `apu`（Strix Halo 统一内存）/ `rdna2` |
 
 ## License
 

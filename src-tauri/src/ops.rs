@@ -222,7 +222,7 @@ pub fn inspect_memory() -> MemoryReport {
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                 .unwrap_or_default();
             let clean_exe = exe_name.strip_suffix(" (deleted)").unwrap_or(&exe_name);
-            let is_engine = matches!(clean_exe, "radiance" | "radiance-kvmem-server");
+            let is_engine = matches!(clean_exe, "radiance" | "radiance-kvmem-server" | "llama-server");
             let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
                 .ok()
                 .map(|b| {
@@ -444,14 +444,77 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
     let rad_info = find_tool("rad-info");
     let rad_tune = find_tool("rad-tune");
     let kdialog = find_tool("kdialog").or_else(|| find_tool("zenity"));
+    let settings = crate::models::load_settings();
+    let llama_bin = if Path::new(&settings.llama.binary).exists() {
+        Some(settings.llama.binary.clone())
+    } else {
+        find_tool("llama-server")
+    };
+    let kvmem_ok = Path::new(&settings.kvmem.binary).exists();
+    let vk_icd_ok = Path::new("/usr/share/vulkan/icd.d").is_dir()
+        && std::fs::read_dir("/usr/share/vulkan/icd.d")
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false);
+    let gpus = crate::models::detect_gpus();
+    let gpu_summary = if gpus.is_empty() {
+        "未检测到 AMD GPU".to_string()
+    } else {
+        gpus.iter()
+            .map(|g| {
+                format!(
+                    "GPU{} {} ({})",
+                    g.index,
+                    g.gfx.as_deref().unwrap_or("?"),
+                    g.arch_family
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
 
     vec![
+        EnvCheckItem {
+            key: "amd-gpus".into(),
+            label: "已识别 AMD 显卡".into(),
+            ok: !gpus.is_empty(),
+            value: gpu_summary,
+            hint: if gpus.iter().any(|g| !g.radiance_native) {
+                Some("含非 RDNA4 显卡：推荐用 llama-server (Vulkan/ROCm) 运行 .gguf 模型".into())
+            } else {
+                None
+            },
+        },
         EnvCheckItem {
             key: "radiance".into(),
             label: "radiance 主程序".into(),
             ok: Path::new(bin).exists(),
             value: bin.to_string(),
-            hint: if Path::new(bin).exists() { None } else { Some("请安装 radiance-inference 或设置 RADCTL_BIN".into()) },
+            hint: if Path::new(bin).exists() { None } else { Some("RDNA4 显卡可安装 radiance-inference；其他 AMD 显卡可用 llama-server".into()) },
+        },
+        EnvCheckItem {
+            key: "kvmem".into(),
+            label: "KVMem 256K 引擎".into(),
+            ok: kvmem_ok,
+            value: if kvmem_ok { settings.kvmem.binary.clone() } else { "未编译（可选）".into() },
+            hint: if kvmem_ok { None } else { Some("bash scripts/build-kvmem-radiance.sh".into()) },
+        },
+        EnvCheckItem {
+            key: "llama-server".into(),
+            label: "llama-server (通用)".into(),
+            ok: llama_bin.is_some(),
+            value: llama_bin.clone().unwrap_or_else(|| "未安装".into()),
+            hint: if llama_bin.is_some() {
+                None
+            } else {
+                Some("支持全部 AMD 显卡（RDNA1–4、APU、CDNA）与任意 GGUF：yay -S llama.cpp-vulkan".into())
+            },
+        },
+        EnvCheckItem {
+            key: "vulkan".into(),
+            label: "Vulkan ICD 驱动".into(),
+            ok: vk_icd_ok,
+            value: if vk_icd_ok { "已就绪".into() } else { "未找到 ICD".into() },
+            hint: if vk_icd_ok { None } else { Some("安装 vulkan-radeon / mesa-vulkan-drivers".into()) },
         },
         EnvCheckItem {
             key: "rad-info".into(),
@@ -472,7 +535,7 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
             label: "AMD 计算设备 /dev/kfd".into(),
             ok: kfd_ok,
             value: if kfd_ok { "已就绪".into() } else { "缺失".into() },
-            hint: if kfd_ok { None } else { Some("检查 amdgpu 内核驱动与 ROCm 运行时".into()) },
+            hint: if kfd_ok { None } else { Some("ROCm 需 /dev/kfd；Vulkan 可直接走 /dev/dri/renderD*".into()) },
         },
         EnvCheckItem {
             key: "picker".into(),
@@ -628,6 +691,10 @@ pub async fn fetch_runtime_diagnostics(mgr: &ServerManager) -> RuntimeDiagnostic
         };
     };
 
+    let models_json: serde_json::Value = match client.get(format!("{base}/v1/models")).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
+        _ => serde_json::Value::Null,
+    };
     let diag = client
         .get(format!("{base}/diagnostics"))
         .send()
@@ -635,21 +702,23 @@ pub async fn fetch_runtime_diagnostics(mgr: &ServerManager) -> RuntimeDiagnostic
         .ok()
         .filter(|r| r.status().is_success());
     let Some(resp) = diag else {
+        let health_ok = client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .ok()
+            .is_some_and(|r| r.status().is_success());
         return RuntimeDiagnostics {
-            online: false,
+            online: health_ok || !models_json.is_null(),
             vram: None,
             kv_value: None,
             findings: serde_json::json!([]),
             fleet: serde_json::Value::Null,
-            models: serde_json::Value::Null,
+            models: models_json,
         };
     };
     let djson: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     let fleet_json: serde_json::Value = match client.get(format!("{base}/admin/fleet")).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
-        _ => serde_json::Value::Null,
-    };
-    let models_json: serde_json::Value = match client.get(format!("{base}/v1/models")).send().await {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
         _ => serde_json::Value::Null,
     };

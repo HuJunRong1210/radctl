@@ -1,6 +1,6 @@
 [package]
 name = "radctl"
-version = "0.2.2"
+version = "0.3.0"
 description = "Desktop control client for the local radiance inference server"
 edition = "2021"
 

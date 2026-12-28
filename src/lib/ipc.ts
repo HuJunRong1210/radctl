@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 // ---------- 类型 ----------
 
+export type EngineMode = "standard" | "kvmem" | "llama";
+
 export interface ServerStatus {
   phase: string; // offline | starting | loading | running | stopping | failed
   pid: number | null;
@@ -30,9 +32,9 @@ export interface LoadProgress {
   t: number;
   kind: "start" | "read" | "done" | "warming";
   frac: number | null; // 0..1
-  read: string | null; // 如 "12.4 GiB"
+  read: string | null;
   total: string | null;
-  rate: string | null; // 如 "1.3 GB/s"
+  rate: string | null;
 }
 
 export interface ConfigLoad {
@@ -69,6 +71,17 @@ export interface ModelPreset {
   ngram_placement?: string | null;
   host_pool_mib?: number | null;
   host_headroom_mib?: number | null;
+  gpu_headroom_mib?: number | null;
+  preferred_engine?: string | null;
+  n_gpu_layers?: number | null;
+}
+
+export interface GpuRuntimeSettings {
+  selected_gpus: number[];
+  hip_visible_devices: string;
+  hsa_override_gfx_version: string;
+  vk_icd_filenames: string;
+  rocm_path: string;
 }
 
 export interface KvmemSettings {
@@ -94,11 +107,36 @@ export interface KvmemSettings {
   ssd_mib: number;
 }
 
+export interface LlamaSettings {
+  binary: string;
+  backend: "auto" | "vulkan" | "rocm" | "cpu" | string;
+  host: string;
+  port: number;
+  model_name: string;
+  model_path: string;
+  mmproj_path: string;
+  ctx_size: number;
+  n_gpu_layers: number;
+  split_mode: string;
+  tensor_split: string;
+  cache_type_k: string;
+  cache_type_v: string;
+  flash_attn: boolean;
+  parallel: number;
+  threads: number;
+  batch_size: number;
+  ubatch_size: number;
+  jinja: boolean;
+  extra_args: string;
+}
+
 export interface RadctlSettings {
   scan_dirs: string[];
   presets: Record<string, ModelPreset>;
-  engine_mode: "standard" | "kvmem";
+  engine_mode: EngineMode;
   kvmem: KvmemSettings;
+  llama: LlamaSettings;
+  gpu_env: GpuRuntimeSettings;
 }
 
 export interface RadModelInfo {
@@ -108,32 +146,157 @@ export interface RadModelInfo {
   declared_size: number | null;
   size_ok: boolean;
   format: string | null;
+  format_kind: "rad" | "gguf" | string;
   architecture: string | null;
   source_quant: string | null;
   n_layers: number | null;
   n_ctx_train: number | null;
   n_expert: number | null;
   has_vision: boolean;
+  mmproj_path: string | null;
   draft_arch: string | null;
   draft_block_size: number | null;
   parse_error: string | null;
+  recommended_engine: string;
+  shard_count: number;
 }
 
 export interface GpuInfo {
   index: number;
   drm: string;
   bdf: string;
+  pci_id: string;
   name: string;
   gfx: string | null;
+  arch_family: string;
   vram_total: number;
   vram_used: number;
   vram_visible: number;
+  gtt_total: number;
+  gtt_used: number;
+  is_apu: boolean;
   rebar_on: boolean;
   link_speed: string | null;
   link_width: number | null;
   temp_c: number | null;
   power_w: number | null;
+  radiance_native: boolean;
+  rocm_override_hint: string | null;
+  recommended_backend: string;
   mocked: boolean;
+}
+
+export interface PlanInput {
+  file_size: number;
+  format_kind: string;
+  architecture: string | null;
+  n_layers: number | null;
+  n_ctx_train: number | null;
+  n_expert: number | null;
+  has_vision: boolean;
+  draft_arch: string | null;
+  preferred_engine?: string | null;
+}
+
+export interface KvmemPlanPatch {
+  max_model_len: number;
+  budget_tokens: number;
+  replay_tokens: number;
+  max_batched_tokens: number;
+  host_mib: number;
+  gpu_headroom_mib: number;
+  kv_cache_dtype: string;
+  state_cache_dtype: string;
+  drafter: string;
+  speculative_tokens: number;
+}
+
+export interface LlamaPlanPatch {
+  backend: string;
+  ctx_size: number;
+  n_gpu_layers: number;
+  split_mode: string;
+  tensor_split: string;
+  cache_type_k: string;
+  cache_type_v: string;
+  flash_attn: boolean;
+  batch_size: number;
+  ubatch_size: number;
+}
+
+export interface FitPlan {
+  verdict: string;
+  verdict_label: string;
+  recommended_engine: EngineMode;
+  recommended_llama_backend: string | null;
+  reason: string;
+  est_vram_bytes: number;
+  est_ram_bytes: number;
+  recommended_ctx: number;
+  selected_gpu_indices: number[];
+  notes: string[];
+  standard_preset: ModelPreset | null;
+  kvmem_patch: KvmemPlanPatch | null;
+  llama_patch: LlamaPlanPatch | null;
+}
+
+export interface CatalogModel {
+  id: string;
+  display_name: string;
+  repo_id: string;
+  file_name: string | null;
+  format_kind: "rad" | "gguf" | string;
+  architecture: string;
+  quant: string;
+  approx_size_bytes: number;
+  n_ctx_train: number;
+  n_expert: number;
+  has_vision: boolean;
+  draft_arch: string | null;
+  sha256: string | null;
+  category: string;
+  min_tier_label: string;
+  description: string;
+  tags: string[];
+}
+
+export interface HfRepoSummary {
+  repo_id: string;
+  author: string;
+  downloads: number;
+  likes: number;
+  updated_at: string;
+  pipeline_tag: string;
+  tags: string[];
+  detected_format: string;
+}
+
+export interface HfFileInfo {
+  repo_id: string;
+  path: string;
+  file_name: string;
+  size_bytes: number;
+  sha256: string | null;
+  download_url: string;
+  kind: "rad" | "gguf" | "mmproj" | string;
+  quant: string | null;
+}
+
+export interface DownloadTask {
+  id: string;
+  repo_id: string;
+  file_name: string;
+  url: string;
+  dest_path: string;
+  status: "queued" | "downloading" | "verifying" | "completed" | "cancelled" | "failed" | string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  speed_bps: number;
+  eta_secs: number | null;
+  sha256_expected: string | null;
+  sha256_ok: boolean | null;
+  error: string | null;
+  started_at: number;
 }
 
 export interface SystemSnapshot {
@@ -270,12 +433,12 @@ export const dashboardOpen = () => invoke<string>("dashboard_open");
 export const dashboardClose = () => invoke<void>("dashboard_close");
 export const dashboardOpened = () => invoke<boolean>("dashboard_opened");
 
-// ---------- 设置、模型库与 GPU ----------
+// ---------- 设置、模型库、GPU 与自适应规划 ----------
 
 export const settingsLoad = () => invoke<RadctlSettings>("settings_load");
 export const settingsSave = (settings: RadctlSettings) =>
   invoke<void>("settings_save", { settings });
-export const engineSwitchMode = (mode: "standard" | "kvmem", restart: boolean) =>
+export const engineSwitchMode = (mode: EngineMode, restart: boolean) =>
   invoke<ServerStatus>("engine_switch_mode", { mode, restart });
 export const modelsScan = (dirs?: string[]) =>
   invoke<RadModelInfo[]>("models_scan", { dirs: dirs ?? null });
@@ -286,6 +449,48 @@ export const modelPickFile = (initialDir?: string) =>
 export const modelPickDir = (initialDir?: string) =>
   invoke<string | null>("model_pick_dir", { initialDir: initialDir ?? null });
 export const gpuList = () => invoke<GpuInfo[]>("gpu_list");
+export const gpuPlanModel = (input: PlanInput) =>
+  invoke<FitPlan>("gpu_plan_model", { input });
+export const llamaAutoDetect = () => invoke<string>("llama_auto_detect");
+
+// ---------- 模型目录、HF 搜索与下载 ----------
+
+export const catalogList = () => invoke<CatalogModel[]>("catalog_list");
+export const diskFreeSpace = (dir: string) =>
+  invoke<number | null>("disk_free_space", { dir });
+export const hfSearchModels = (
+  query: string,
+  formatFilter: string,
+  limit?: number,
+) =>
+  invoke<HfRepoSummary[]>("hf_search_models", {
+    query,
+    formatFilter,
+    limit: limit ?? 20,
+  });
+export const hfListFiles = (repoId: string) =>
+  invoke<HfFileInfo[]>("hf_list_files", { repoId });
+export const downloadStart = (args: {
+  repoId: string;
+  fileName: string;
+  url: string;
+  destDir: string;
+  expectedSize: number;
+  sha256Expected?: string | null;
+}) =>
+  invoke<DownloadTask>("download_start", {
+    repoId: args.repoId,
+    fileName: args.fileName,
+    url: args.url,
+    destDir: args.destDir,
+    expectedSize: args.expectedSize,
+    sha256Expected: args.sha256Expected ?? null,
+  });
+export const downloadList = () => invoke<DownloadTask[]>("download_list");
+export const downloadCancel = (id: string) =>
+  invoke<boolean>("download_cancel", { id });
+export const downloadRemove = (id: string) =>
+  invoke<void>("download_remove", { id });
 
 // ---------- 诊断、调优、测速与客户端接入 ----------
 
@@ -344,4 +549,10 @@ export function onTuneLog(cb: (l: TuneLogLine) => void): Promise<UnlistenFn> {
 
 export function onTuneDone(cb: (p: TuneDonePayload) => void): Promise<UnlistenFn> {
   return listen<TuneDonePayload>("tune-done", (e) => cb(e.payload));
+}
+
+export function onDownloadProgress(
+  cb: (t: DownloadTask) => void,
+): Promise<UnlistenFn> {
+  return listen<DownloadTask>("download-progress", (e) => cb(e.payload));
 }

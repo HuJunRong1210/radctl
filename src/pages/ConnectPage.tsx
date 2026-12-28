@@ -40,10 +40,9 @@ export default function ConnectPage({
     let isKvmem = false;
     try {
       const s = await settingsLoad();
+      const rawMode = status?.engine_mode ?? s.engine_mode;
       const effMode =
-        (status?.engine_mode ?? s.engine_mode) === "kvmem"
-          ? "kvmem"
-          : "standard";
+        rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
       if (effMode === "kvmem") {
         isKvmem = true;
         setModelId(s.kvmem.model_name || "qwen38");
@@ -51,6 +50,13 @@ export default function ConnectPage({
         setHasImage(false);
         const dn = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "qwen38";
         setDisplayName(`${dn} (KVMem 256K)`);
+      } else if (effMode === "llama") {
+        isKvmem = true; // 跳过 radiance.yaml 覆盖
+        const dn = displayModelName(s.llama.model_path) || s.llama.model_name || "local-gguf";
+        setModelId(s.llama.model_name || dn);
+        setContextLimit(s.llama.ctx_size || 32768);
+        setHasImage(Boolean(s.llama.mmproj_path));
+        setDisplayName(`${dn} (llama-server)`);
       }
     } catch {
       // ignore

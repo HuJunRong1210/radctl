@@ -20,10 +20,49 @@ export function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-/** 展示用模型名：去除目录前缀与 .rad 扩展名，避免与槽位名混淆。 */
+/** 展示用模型名：去除目录前缀与 .rad / .gguf 扩展名（含分片后缀），避免与槽位名混淆。 */
 export function displayModelName(pathOrName: string | null | undefined): string {
   if (!pathOrName) return "";
-  return baseName(pathOrName).replace(/\.rad$/i, "");
+  return baseName(pathOrName)
+    .replace(/-\d{5}-of-\d{5}\.gguf$/i, "")
+    .replace(/\.(rad|gguf)$/i, "");
+}
+
+export function fmtEta(secs: number | null | undefined): string {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return "—";
+  if (secs < 60) return `${Math.round(secs)}s`;
+  const m = Math.floor(secs / 60);
+  const s = Math.round(secs % 60);
+  if (m < 60) return `${m}m${s.toString().padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${(m % 60).toString().padStart(2, "0")}m`;
+}
+
+export function engineLabel(mode: string | undefined): string {
+  switch (mode) {
+    case "kvmem":
+      return "KVMem";
+    case "llama":
+      return "llama-server";
+    default:
+      return "标准 · Radiance";
+  }
+}
+
+export function verdictBadgeCls(verdict: string): string {
+  switch (verdict) {
+    case "excellent":
+    case "multi_gpu":
+    case "apu_unified":
+      return "bg-ok/15 text-ok";
+    case "tiered":
+    case "disk_tiered":
+      return "bg-accent/15 text-accent";
+    case "tight":
+      return "bg-warn/15 text-warn";
+    default:
+      return "bg-err/15 text-err";
+  }
 }
 
 /**
@@ -34,17 +73,18 @@ export function isKvmemModelSupported(
   architecture: string | null | undefined,
   nameOrPath?: string | null,
 ): boolean {
+  const lowerPath = (nameOrPath ?? "").toLowerCase();
+  if (lowerPath.endsWith(".gguf")) return false;
   const arch = (architecture ?? "").trim().toLowerCase();
   if (arch) {
     return arch.startsWith("qwen35") || arch.startsWith("qwen3_5") || arch.startsWith("qwen3.5");
   }
-  const s = (nameOrPath ?? "").toLowerCase();
-  if (s.includes("qwen4")) return false;
+  if (lowerPath.includes("qwen4")) return false;
   return (
-    s.includes("qwen3.5") ||
-    s.includes("qwen35") ||
-    s.includes("qwen3.8") ||
-    s.includes("qwen38")
+    lowerPath.includes("qwen3.5") ||
+    lowerPath.includes("qwen35") ||
+    lowerPath.includes("qwen3.8") ||
+    lowerPath.includes("qwen38")
   );
 }
 
@@ -116,6 +156,9 @@ export function emptyPreset(): ModelPreset {
     ngram_placement: null,
     host_pool_mib: null,
     host_headroom_mib: null,
+    gpu_headroom_mib: null,
+    preferred_engine: null,
+    n_gpu_layers: null,
   };
 }
 

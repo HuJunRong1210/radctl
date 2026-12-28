@@ -1,15 +1,17 @@
-//! radctl — radiance 本地推理服务器桌面控制台。
+//! radctl — 全系列 AMD GPU 多引擎本地推理桌面控制台（radiance / KVMem / llama-server）。
 
 use crate::config::{BackupInfo, CheckResult, ConfigLoad};
 use crate::server::ServerManager;
 use crate::state::{HealthPayload, ServerStatus};
 use std::path::Path;
 use std::sync::Arc;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, Url as TUrl};
+use tauri::{Manager, Url as TUrl, WebviewUrl, WebviewWindowBuilder};
 
+mod catalog;
 mod config;
 mod models;
 mod ops;
+mod planner;
 mod poller;
 mod server;
 mod state;
@@ -17,6 +19,7 @@ mod tray;
 
 struct AppInner {
     mgr: Arc<ServerManager>,
+    dl: Arc<catalog::DownloadManager>,
 }
 
 // ---------- 服务控制 ----------
@@ -127,11 +130,11 @@ fn dashboard_open(
     let url = state.mgr.dashboard_url();
     let health = state.mgr.last_health();
     if health.as_ref().is_none_or(|h| !h.online) {
-        return Err("radiance 当前不在线，先启动服务再打开 Dashboard".into());
+        return Err("推理服务当前不在线，先启动服务再打开 Dashboard".into());
     }
     let turl = TUrl::parse(&url).map_err(|e| e.to_string())?;
     WebviewWindowBuilder::new(&app, "dashboard", WebviewUrl::External(turl))
-        .title("radiance dashboard")
+        .title("radctl dashboard")
         .inner_size(1280.0, 860.0)
         .min_inner_size(800.0, 600.0)
         .build()
@@ -152,7 +155,7 @@ fn dashboard_opened(app: tauri::AppHandle) -> bool {
     app.get_webview_window("dashboard").is_some()
 }
 
-// ---------- 设置、模型库与 GPU ----------
+// ---------- 设置、模型库、GPU 与硬件自适应规划 ----------
 
 #[tauri::command]
 fn settings_load() -> models::RadctlSettings {
@@ -177,7 +180,11 @@ async fn engine_switch_mode(
     mode: String,
     restart: bool,
 ) -> Result<ServerStatus, String> {
-    let norm = if mode == "kvmem" { "kvmem" } else { "standard" };
+    let norm = match mode.as_str() {
+        "kvmem" => "kvmem",
+        "llama" => "llama",
+        _ => "standard",
+    };
     let mut settings = models::load_settings();
     settings.engine_mode = norm.to_string();
     models::save_settings(&settings)?;
@@ -224,6 +231,88 @@ async fn model_pick_dir(initial_dir: Option<String>) -> Result<Option<String>, S
 #[tauri::command]
 fn gpu_list() -> Vec<models::GpuInfo> {
     models::detect_gpus()
+}
+
+#[tauri::command]
+fn gpu_plan_model(input: planner::PlanInput) -> planner::FitPlan {
+    let gpus = models::detect_gpus();
+    let settings = models::load_settings();
+    let snap = ops::system_snapshot();
+    planner::plan_model_fit(
+        &input,
+        &gpus,
+        &settings.gpu_env.selected_gpus,
+        snap.mem_total,
+        snap.mem_available,
+    )
+}
+
+#[tauri::command]
+fn llama_auto_detect() -> String {
+    models::discover_llama_bin()
+}
+
+// ---------- 模型市场、Hugging Face 搜索与断点续传下载 ----------
+
+#[tauri::command]
+fn catalog_list() -> Vec<catalog::CatalogModel> {
+    catalog::curated_catalog()
+}
+
+#[tauri::command]
+fn disk_free_space(dir: String) -> Option<u64> {
+    catalog::free_disk_bytes(Path::new(&dir))
+}
+
+#[tauri::command]
+async fn hf_search_models(
+    query: String,
+    format_filter: String,
+    limit: Option<usize>,
+) -> Result<Vec<catalog::HfRepoSummary>, String> {
+    catalog::hf_search_models(&query, &format_filter, limit.unwrap_or(20)).await
+}
+
+#[tauri::command]
+async fn hf_list_files(repo_id: String) -> Result<Vec<catalog::HfFileInfo>, String> {
+    catalog::hf_list_repo_files(&repo_id).await
+}
+
+#[tauri::command]
+fn download_start(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppInner>,
+    repo_id: String,
+    file_name: String,
+    url: String,
+    dest_dir: String,
+    expected_size: u64,
+    sha256_expected: Option<String>,
+) -> Result<catalog::DownloadTask, String> {
+    state.dl.start(
+        app,
+        repo_id,
+        file_name,
+        url,
+        dest_dir,
+        expected_size,
+        sha256_expected,
+    )
+}
+
+#[tauri::command]
+fn download_list(state: tauri::State<'_, AppInner>) -> Vec<catalog::DownloadTask> {
+    state.dl.list()
+}
+
+#[tauri::command]
+fn download_cancel(state: tauri::State<'_, AppInner>, id: String) -> bool {
+    state.dl.cancel(&id)
+}
+
+#[tauri::command]
+fn download_remove(state: tauri::State<'_, AppInner>, id: String) {
+    state.dl.remove(&id);
 }
 
 // ---------- 诊断、调优、测速与客户端接入 ----------
@@ -319,9 +408,9 @@ pub fn run() {
         config::radiance_bin(),
         config::config_path().display().to_string(),
     );
+    let dl = Arc::new(catalog::DownloadManager::default());
 
     tauri::Builder::default()
-        // 已常驻时再次启动 → 聚焦已有主窗口，不起第二实例
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
@@ -329,7 +418,6 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        // 关主窗口 = 隐藏到托盘，radiance 服务继续跑；「退出并停止服务」置位后放行
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" && !tray::is_quitting() {
@@ -338,7 +426,10 @@ pub fn run() {
                 }
             }
         })
-        .manage(AppInner { mgr: mgr.clone() })
+        .manage(AppInner {
+            mgr: mgr.clone(),
+            dl,
+        })
         .invoke_handler(tauri::generate_handler![
             server_start,
             server_stop,
@@ -361,6 +452,16 @@ pub fn run() {
             model_pick_file,
             model_pick_dir,
             gpu_list,
+            gpu_plan_model,
+            llama_auto_detect,
+            catalog_list,
+            disk_free_space,
+            hf_search_models,
+            hf_list_files,
+            download_start,
+            download_list,
+            download_cancel,
+            download_remove,
             system_snapshot,
             memory_inspect,
             process_stop_graceful,

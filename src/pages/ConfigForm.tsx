@@ -191,8 +191,11 @@ export default function ConfigForm({
                         <span className="font-mono font-semibold">
                           GPU{g.index}
                         </span>{" "}
-                        {g.name} · {fmtBytes(g.vram_total)}
-                        {g.rebar_on ? " · ReBAR" : ""}
+                        {g.name} ({g.gfx ?? "?"}, {g.arch_family}) ·{" "}
+                        {g.is_apu
+                          ? `APU VRAM ${fmtBytes(g.vram_total)} + GTT ${fmtBytes(g.gtt_total)}`
+                          : fmtBytes(g.vram_total)}
+                        {!g.is_apu && g.rebar_on ? " · ReBAR" : ""}
                         {g.temp_c != null ? ` · ${g.temp_c.toFixed(0)}°C` : ""}
                       </span>
                     </Checkbox>

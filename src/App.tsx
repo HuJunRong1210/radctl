@@ -52,7 +52,7 @@ export default function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
-  const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem"; label: string } | null>(null);
+  const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem" | "llama"; label: string } | null>(null);
 
   useEffect(() => {
     getServerStatus().then(setStatus).catch(() => {});
@@ -81,11 +81,14 @@ export default function App() {
     (async () => {
       try {
         const s = await settingsLoad();
-        const mode: "standard" | "kvmem" =
-          (status?.engine_mode ?? s.engine_mode) === "kvmem" ? "kvmem" : "standard";
+        const rawMode = status?.engine_mode ?? s.engine_mode;
+        const mode: "standard" | "kvmem" | "llama" =
+          rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
         let label = "";
         if (mode === "kvmem") {
           label = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "未选模型";
+        } else if (mode === "llama") {
+          label = displayModelName(s.llama?.model_path) || s.llama?.model_name || "未选 GGUF";
         } else {
           const cfg = await configLoad().catch(() => null);
           const first = cfg ? extractForm(cfg.yaml).form?.models[0] : undefined;
@@ -144,7 +147,7 @@ export default function App() {
           ))}
         </nav>
         <div className="mt-auto px-4 py-3 text-[11px] text-slate-500">
-          radiance 控制台 · v0.2.2
+          AMD 多引擎控制台 · v0.3.0
         </div>
       </aside>
 
@@ -158,14 +161,22 @@ export default function App() {
           {headerModel && (
             <span
               className="hidden items-center gap-1.5 rounded border border-ink-700 bg-ink-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:flex"
-              title={`${headerModel.mode === "kvmem" ? "KVMem 256K" : "标准 Radiance"} · ${headerModel.label}`}
+              title={`${headerModel.mode === "kvmem" ? "KVMem 256K" : headerModel.mode === "llama" ? "llama-server (通用)" : "标准 Radiance"} · ${headerModel.label}`}
             >
               <span
                 className={
-                  headerModel.mode === "kvmem" ? "text-accent" : "text-slate-400"
+                  headerModel.mode === "kvmem"
+                    ? "text-accent"
+                    : headerModel.mode === "llama"
+                      ? "text-ok"
+                      : "text-slate-400"
                 }
               >
-                {headerModel.mode === "kvmem" ? "⚡ KVMem" : "标准"}
+                {headerModel.mode === "kvmem"
+                  ? "⚡ KVMem"
+                  : headerModel.mode === "llama"
+                    ? "llama"
+                    : "标准"}
               </span>
               <span className="text-ink-600">·</span>
               <span className="max-w-[260px] truncate text-slate-200">

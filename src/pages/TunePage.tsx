@@ -483,33 +483,39 @@ export default function TunePage({ online }: { online: boolean }) {
 
             <div className="rounded bg-[#0a0e18] p-2.5">
               <div className="flex justify-between text-[11px] text-slate-400">
-                <span>GPU 显存 (VRAM)</span>
+                <span>AMD GPU 显存 ({mem.gpus.length})</span>
                 <span className="font-mono text-slate-200">
-                  {mem.gpus[0]
-                    ? `${fmtBytes(mem.gpus[0].vram_used)} / ${fmtBytes(mem.gpus[0].vram_total)}`
+                  {mem.gpus.length > 0
+                    ? `${fmtBytes(mem.gpus.reduce((s, g) => s + g.vram_used, 0))} / ${fmtBytes(mem.gpus.reduce((s, g) => s + g.vram_total, 0))}`
                     : "—"}
                 </span>
               </div>
-              {mem.gpus[0] && (
-                <>
-                  <div className="mt-1.5 flex h-2.5 overflow-hidden rounded bg-ink-800">
-                    <div
-                      style={{
-                        width: `${mem.gpus[0].vram_total ? (mem.gpus[0].vram_used / mem.gpus[0].vram_total) * 100 : 0}%`,
-                        backgroundColor: "#34d399",
-                      }}
-                    />
-                  </div>
-                  <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-500">
-                    <span>
-                      空闲 {fmtBytes(mem.gpus[0].vram_total - mem.gpus[0].vram_used)}
-                    </span>
-                    <span>
-                      {mem.gpus[0].temp_c != null ? `${mem.gpus[0].temp_c.toFixed(0)}°C` : ""}
-                      {mem.gpus[0].power_w != null ? ` · ${mem.gpus[0].power_w.toFixed(0)}W` : ""}
-                    </span>
-                  </div>
-                </>
+              {mem.gpus.length > 0 && (
+                <div className="mt-1.5 space-y-1.5">
+                  {mem.gpus.map((g) => (
+                    <div key={g.index}>
+                      <div className="flex h-2 overflow-hidden rounded bg-ink-800">
+                        <div
+                          style={{
+                            width: `${g.vram_total ? Math.min(100, (g.vram_used / g.vram_total) * 100) : 0}%`,
+                            backgroundColor: g.radiance_native ? "#34d399" : "#4f8cff",
+                          }}
+                        />
+                      </div>
+                      <div className="mt-0.5 flex justify-between font-mono text-[10px] text-slate-500">
+                        <span className="truncate">
+                          GPU{g.index} {g.gfx ?? "?"} ({g.arch_family}){g.is_apu ? " APU" : ""}
+                        </span>
+                        <span className="shrink-0">
+                          {g.is_apu
+                            ? `GTT ${fmtBytes(g.gtt_total)}`
+                            : `空 ${fmtBytes(Math.max(0, g.vram_total - g.vram_used))}`}
+                          {g.temp_c != null ? ` · ${g.temp_c.toFixed(0)}°C` : ""}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 通用 RDNA4 (gfx1200 + gfx1201) KVMem + Radiance Linux 启动脚本
+# 通用 AMD Linux KVMem + Radiance 启动脚本（自动发现已编译架构目录）
 # 默认关闭 SSD 溢出（纯显存 + 系统 RAM），如需开启请设置 KVMEM_SSD_ENABLED=1
 
 KVMEM_ROOT="${KVMEM_ROOT:-${HOME}/src/kvmem}"
-BUILD_DIR="${KVMEM_BUILD_DIR:-${KVMEM_ROOT}/build/radiance-linux-gfx120x}"
+if [[ -n "${KVMEM_BUILD_DIR:-}" ]]; then
+  BUILD_DIR="${KVMEM_BUILD_DIR}"
+else
+  BUILD_DIR=""
+  for d in "${KVMEM_ROOT}"/build/radiance-linux-*; do
+    if [[ -x "${d}/bin/radiance-kvmem-server" ]]; then
+      BUILD_DIR="${d}"
+      break
+    fi
+  done
+  BUILD_DIR="${BUILD_DIR:-${KVMEM_ROOT}/build/radiance-linux-gfx120x}"
+fi
 EXE="${BUILD_DIR}/bin/radiance-kvmem-server"
 HOME_DIR="${BUILD_DIR}/radiance_home"
 ROCM_ROOT="${ROCM_PATH:-${HIP_PATH:-/opt/rocm}}"
@@ -29,7 +40,7 @@ DRAFTER="${KVMEM_DRAFTER:-dflash2}"
 SPEC_TOKENS="${KVMEM_SPEC_TOKENS:-7}"
 
 if [[ -z "${MODEL}" ]]; then
-  echo "用法: $0 /path/to/qwen3.8-27b-iq3r-v4.rad" >&2
+  echo "用法: $0 /path/to/model.rad" >&2
   echo "或设置环境变量 KVMEM_MODEL" >&2
   exit 1
 fi
@@ -58,7 +69,7 @@ else
   EXTRA_ARGS+=(--num-speculative-tokens "${SPEC_TOKENS}" --kvmem-drafter "${DRAFTER}")
 fi
 
-echo "启动 KVMem + Radiance (RDNA4: gfx1200/gfx1201)"
+echo "启动 KVMem + Radiance (${BUILD_DIR##*/})"
 echo "  模型: ${MODEL}"
 echo "  地址: http://${HOST}:${PORT}  (logical_context=${MAX_CTX}, budget=${BUDGET}, replay=${REPLAY})"
 if [[ "${SSD_ENABLED}" == "1" ]]; then
