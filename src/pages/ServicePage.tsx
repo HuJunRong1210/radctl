@@ -21,6 +21,7 @@ import {
   configLoad,
   configSave,
   dashboardOpen,
+  engineStatuses,
   engineSwitchMode,
   gpuList,
   gpuPlanModel,
@@ -58,6 +59,7 @@ import { applyForm, extractForm } from "../lib/radyaml";
 import {
   applyPresetToModelFields,
   baseName,
+  buildCtxQuickValues,
   displayModelName,
   fmtBytes,
   fmtNum,
@@ -118,6 +120,8 @@ export default function ServicePage({
   const [gpuEnvDraft, setGpuEnvDraft] = useState<GpuRuntimeSettings | null>(null);
   const [showGpuPanel, setShowGpuPanel] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [kvArchs, setKvArchs] = useState<string[]>([]);
+  const [kvEngineVer, setKvEngineVer] = useState<string | null>(null);
   const pending = useRef<LogLine[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
   const stickBottom = useRef(true);
@@ -199,7 +203,13 @@ export default function ServicePage({
       settingsLoad().catch(() => null),
       modelsScan().catch(() => [] as RadModelInfo[]),
       tuneStatus().catch(() => null),
-    ]).then(([cfg, s, scanned, tune]) => {
+      engineStatuses().catch(() => []),
+    ]).then(([cfg, s, scanned, tune, es]) => {
+      const kvEng = es.find((x) => x.key === "kvmem");
+      if (kvEng) {
+        setKvArchs(kvEng.supported_archs ?? []);
+        setKvEngineVer(kvEng.version ?? null);
+      }
       let stdPath = "";
       const first = cfg ? extractForm(cfg.yaml).form?.models[0] : undefined;
       if (first) {
@@ -236,11 +246,21 @@ export default function ServicePage({
     rawEngineMode === "kvmem" ? "kvmem" : rawEngineMode === "llama" ? "llama" : "standard";
 
   const activeInfoPath =
-    engineMode === "kvmem"
+    selectedModel ||
+    (engineMode === "kvmem"
       ? kvDraft?.model_path || activePath
       : engineMode === "llama"
         ? llDraft?.model_path || ""
-        : activePath;
+        : activePath);
+
+  const isPreviewingOther =
+    Boolean(selectedModel) &&
+    selectedModel !==
+      (engineMode === "kvmem"
+        ? kvDraft?.model_path || activePath
+        : engineMode === "llama"
+          ? llDraft?.model_path || ""
+          : activePath);
 
   useEffect(() => {
     const m = localModels.find((x) => x.path === activeInfoPath);
@@ -446,6 +466,7 @@ export default function ServicePage({
         setAppSettings(nextSettings);
         setLlDraft(nextSettings.llama);
         await engineSwitchMode("llama", false);
+        window.dispatchEvent(new Event("radctl-model-changed"));
         if (running) await serverRestart();
         else await serverStart();
         gToast.ok(`已切至 llama-server 并${running ? "重启" : "启动"} ${displayModelName(selectedModel)}`);
@@ -461,6 +482,7 @@ export default function ServicePage({
         await settingsSave(nextSettings);
         setAppSettings(nextSettings);
         setKvDraft(nextSettings.kvmem);
+        window.dispatchEvent(new Event("radctl-model-changed"));
         if (running) await serverRestart();
         else await serverStart();
         gToast.ok(`已切换 KVMem 模型为 ${displayModelName(selectedModel)} 并${running ? "重启" : "启动"}`);
@@ -502,10 +524,14 @@ export default function ServicePage({
         setKvDraft(nextSettings.kvmem);
       } else {
         await engineSwitchMode("standard", false);
+        const refreshed = await settingsLoad();
+        setAppSettings(refreshed);
+        setKvDraft(refreshed.kvmem);
       }
       setActivePath(selectedModel);
       const updatedModel = nextForm.models.find((m) => m.name === activeSlot);
       if (updatedModel) setActiveFields(updatedModel.fields);
+      window.dispatchEvent(new Event("radctl-model-changed"));
       if (running) await serverRestart();
       else await serverStart();
       gToast.ok(`已切换至 ${displayModelName(selectedModel)}（标准模式）并${running ? "重启" : "启动"}`);
@@ -564,7 +590,7 @@ export default function ServicePage({
             服务状态
           </div>
           <dl className="space-y-1.5 text-sm">
-            <Row k="引擎" v={engineMode === "kvmem" ? "KVMem (256K)" : engineMode === "llama" ? "llama-server (通用)" : "标准 · Radiance"} />
+            <Row k="引擎" v={engineMode === "kvmem" ? "KVMem" : engineMode === "llama" ? "llama-server" : "标准 · radiance"} />
             <Row k="地址" v={status?.address ?? "—"} />
             <Row k="PID" v={status?.pid != null ? String(status.pid) : "—"} />
             <Row k="已运行" v={fmtUptime(status?.started_at ?? null)} />
@@ -692,9 +718,12 @@ export default function ServicePage({
               if (!Number.isFinite(n) || n <= 0) return "—";
               return n >= 1024 ? `${Math.round(n / 1024)}K (${fmtNum(n)})` : fmtNum(n);
             };
-            const isKvmemOnQwen4 =
+            const isKvmemUnsupported =
               engineMode === "kvmem" &&
-              (info?.architecture === "qwen4exp" || activeInfoPath.toLowerCase().includes("qwen4"));
+              Boolean(activeInfoPath) &&
+              Boolean(info?.architecture) &&
+              kvArchs.length > 0 &&
+              !isKvmemModelSupported(info?.architecture, activeInfoPath, kvArchs);
             const gpu0 = gpus[0];
             const totalFreeVram = gpus
               .filter((g) => !g.is_apu || gpus.every((x) => x.is_apu))
@@ -713,20 +742,59 @@ export default function ServicePage({
                 : engineMode === "llama"
                   ? llDraft?.model_name || "未选 GGUF"
                   : activeSlot || "未配置模型");
+            const cleanQuant =
+              info?.source_quant &&
+              !["(none)", "none", "—", "-"].includes(info.source_quant.trim().toLowerCase())
+                ? info.source_quant
+                : null;
+            const previewPreset = isPreviewingOther
+              ? appSettings?.presets[activeInfoPath]
+              : undefined;
+            const effKv = isPreviewingOther
+              ? previewPreset?.kv_cache_dtype ||
+                activePlan?.standard_preset?.kv_cache_dtype ||
+                ""
+              : activeFields["kv-cache-dtype"] || "";
+            const effState = isPreviewingOther
+              ? previewPreset?.state_cache_dtype ||
+                activePlan?.standard_preset?.state_cache_dtype ||
+                ""
+              : activeFields["state-cache-dtype"] || "";
+            const effCtx = isPreviewingOther
+              ? previewPreset?.max_model_len ??
+                activePlan?.recommended_ctx ??
+                info?.n_ctx_train ??
+                undefined
+              : activeFields["max-model-len"] || info?.n_ctx_train || undefined;
+            const effPlacement = isPreviewingOther
+              ? previewPreset?.placement ||
+                activePlan?.standard_preset?.placement ||
+                ""
+              : activeFields["placement"] || "";
+            const effNgram = isPreviewingOther
+              ? previewPreset?.ngram_placement ||
+                activePlan?.standard_preset?.ngram_placement ||
+                ""
+              : activeFields["ngram-placement"] || "";
 
             return (
-              <div className="mt-3 space-y-2 border-t border-ink-800 pt-2.5 text-[11px]">
+              <div key={`${engineMode}-${activeInfoPath}`} className="anim-card-in mt-3 space-y-2 border-t border-ink-800 pt-2.5 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono font-semibold text-slate-100" title={activeInfoPath}>
                     {titleModel}
                   </span>
-                  {liveModelId && (
+                  {isPreviewingOther && (
+                    <span className="rounded bg-warn/20 px-1.5 py-0.5 text-[10px] font-medium text-warn">
+                      待切换
+                    </span>
+                  )}
+                  {liveModelId && !isPreviewingOther && (
                     <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                       {liveModelId}
                     </span>
                   )}
                   {info?.architecture && <InfoChip text={info.architecture} tone="accent" />}
-                  {info?.source_quant && <InfoChip text={info.source_quant} />}
+                  {cleanQuant && <InfoChip text={cleanQuant} />}
                   {engineMode === "kvmem" && (
                     <>
                       <InfoChip text={`KV ${kvDraft?.kv_cache_dtype ?? "bf16"} / State ${kvDraft?.state_cache_dtype ?? "f16"}`} tone="ok" />
@@ -744,17 +812,20 @@ export default function ServicePage({
                   )}
                   {engineMode === "standard" && (
                     <>
-                      <InfoChip text={`KV ${activeFields["kv-cache-dtype"] || "bf16"} / State ${activeFields["state-cache-dtype"] || "f32"}`} tone="ok" />
-                      <InfoChip text={`上下文 ${fmtCtx(activeFields["max-model-len"] || info?.n_ctx_train || undefined)}`} />
-                      {activeFields["placement"] && <InfoChip text={activeFields["placement"]} />}
-                      {activeFields["ngram-placement"] && <InfoChip text={`ngram:${activeFields["ngram-placement"]}`} />}
+                      <InfoChip
+                        text={`KV ${effKv || "默认"} / State ${effState || "默认"}`}
+                        tone="ok"
+                      />
+                      <InfoChip text={`上下文 ${fmtCtx(effCtx)}`} />
+                      {effPlacement && <InfoChip text={effPlacement} />}
+                      {effNgram && <InfoChip text={`ngram:${effNgram}`} />}
                     </>
                   )}
                 </div>
 
-                {isKvmemOnQwen4 && (
+                {isKvmemUnsupported && (
                   <div className="rounded bg-warn/10 px-2 py-1 text-[10px] text-warn">
-                    提示：当前 KVMem 引擎（radiance 2.2.0）仅支持 Qwen3.5/3.8，不支持 Qwen4；请切回「标准」模式或更换模型。
+                    当前 KVMem{kvEngineVer ? ` (${kvEngineVer})` : ""} 仅提供 {kvArchs.join(" / ")} 插件，不支持 {info?.architecture}；请切回标准模式或更换模型。
                   </div>
                 )}
 
@@ -804,12 +875,12 @@ export default function ServicePage({
 
       {/* ---------- KVMem 参数卡片 ---------- */}
       {engineMode === "kvmem" && kvDraft && (
-        <div className="shrink-0 rounded-lg border border-accent/30 bg-ink-900 p-3">
+        <div key="kvmem-card" className="anim-card-in shrink-0 rounded-lg border border-accent/30 bg-ink-900 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-200">
-              <Zap size={13} className="text-accent" /> KVMem 256K 参数
+              <Zap size={13} className="text-accent" /> KVMem 参数
               <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${kvDraft.ssd_enabled ? "bg-warn/20 text-warn" : "bg-ok/15 text-ok"}`}>
-                {kvDraft.ssd_enabled ? "SSD 溢出已开启" : "纯显存 + RAM（无 SSD 写入）"}
+                {kvDraft.ssd_enabled ? "SSD 溢出" : "纯显存 + RAM"}
               </span>
               {kvDraft.model_path && (
                 <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] font-normal text-slate-300" title={kvDraft.model_path}>
@@ -847,11 +918,9 @@ export default function ServicePage({
                 step={8192}
                 min={8192}
                 onChange={(v) => setKvDraft({ ...kvDraft, max_model_len: v })}
-                quickValues={[
-                  { label: "64K", value: 65536 },
-                  { label: "128K", value: 131072 },
-                  { label: "256K", value: 262144 },
-                ]}
+                quickValues={buildCtxQuickValues(
+                  localModels.find((m) => m.path === kvDraft.model_path)?.n_ctx_train,
+                )}
               />
             </div>
             <div className="flex flex-col gap-0.5">
@@ -919,7 +988,7 @@ export default function ServicePage({
             <Toggle
               checked={kvDraft.ssd_enabled}
               onChange={(checked) => setKvDraft({ ...kvDraft, ssd_enabled: checked })}
-              label="启用 SSD 溢出（默认关闭）"
+              label="启用 SSD 溢出"
             />
             {kvDraft.ssd_enabled && (
               <>
@@ -950,13 +1019,10 @@ export default function ServicePage({
 
       {/* ---------- llama-server 参数卡片（全 AMD 显卡通用）---------- */}
       {engineMode === "llama" && llDraft && (
-        <div className="shrink-0 rounded-lg border border-ok/30 bg-ink-900 p-3">
+        <div key="llama-card" className="anim-card-in shrink-0 rounded-lg border border-ok/30 bg-ink-900 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-200">
-              <Cpu size={13} className="text-ok" /> llama-server 通用参数
-              <span className="rounded bg-ok/15 px-1.5 py-0.5 text-[10px] font-normal text-ok">
-                支持 RDNA1/2/3/3.5 APU/4、CDNA、Vega & 任意 GGUF
-              </span>
+              <Cpu size={13} className="text-ok" /> llama-server 参数
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {llDirty && <span className="rounded bg-warn/20 px-1.5 py-0.5 text-[10px] font-medium text-warn">未保存</span>}
@@ -1365,7 +1431,7 @@ export default function ServicePage({
             {progressDetail && <span className="text-slate-400">{progressDetail}</span>}
           </div>
           <div className="h-2 overflow-hidden rounded bg-ink-700">
-            <div className="h-full rounded bg-accent transition-[width] duration-300" style={{ width: `${progressPct}%` }} />
+            <div className="progress-shimmer h-full rounded bg-accent transition-[width] duration-300" style={{ width: `${progressPct}%` }} />
           </div>
         </div>
       )}

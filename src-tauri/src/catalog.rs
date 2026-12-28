@@ -174,7 +174,7 @@ pub fn curated_catalog() -> Vec<CatalogModel> {
             sha256: None,
             category: "Dense / 高精度".into(),
             min_tier_label: "32G RDNA4".into(),
-            description: "Qwen3.8-27B Dense 旋转 int8 容器，兼容标准模式与 KVMem 256K 模式。".into(),
+            description: "Qwen3.8-27B Dense 旋转 int8 容器，兼容标准模式与 KVMem 模式。".into(),
             tags: vec!["RAD2".into(), "Dense".into(), "视觉".into(), "KVMem兼容".into()],
         },
         CatalogModel {

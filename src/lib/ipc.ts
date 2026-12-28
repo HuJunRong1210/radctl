@@ -589,8 +589,10 @@ export interface EngineStatus {
   path: string | null;
   version: string | null;
   note: string | null;
+  supported_archs: string[];
 }
 
+export const appVersion = () => invoke<string>("app_version");
 export const appCheckUpdate = () =>
   invoke<UpdateCheckResult>("app_check_update");
 export const appApplyUpdate = (assetUrl: string, sha256Url: string | null) =>

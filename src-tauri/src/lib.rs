@@ -407,6 +407,11 @@ fn opencode_sync(
 // ---------- 在线更新 & 引擎状态 ----------
 
 #[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
 async fn app_check_update() -> updater::UpdateCheckResult {
     updater::check_update().await
 }
@@ -500,6 +505,7 @@ pub fn run() {
             tune_run,
             bench_run,
             opencode_sync,
+            app_version,
             app_check_update,
             app_apply_update,
             engine_statuses,

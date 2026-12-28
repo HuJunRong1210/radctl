@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   appCheckUpdate,
+  appVersion,
   configLoad,
   getServerStatus,
   healthLast,
@@ -56,10 +57,19 @@ export default function App() {
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem" | "llama"; label: string } | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [showUpdate, setShowUpdate] = useState(false);
+  const [modelTick, setModelTick] = useState(0);
 
   useEffect(() => {
+    const onChanged = () => setModelTick((n) => n + 1);
+    window.addEventListener("radctl-model-changed", onChanged);
+    return () => window.removeEventListener("radctl-model-changed", onChanged);
+  }, []);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [showUpdate, setShowUpdate] = useState(false);
+  const [version, setVersion] = useState("");
+
+  useEffect(() => {
+    appVersion().then(setVersion).catch(() => {});
     const timer = window.setTimeout(() => {
       appCheckUpdate()
         .then((r) => {
@@ -124,7 +134,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [online, status?.engine_mode, status?.phase, page]);
+  }, [online, status?.engine_mode, status?.phase, page, modelTick]);
   const loadPct =
     loadProgress?.frac != null
       ? Math.min(100, Math.round(loadProgress.frac * 100))
@@ -163,9 +173,10 @@ export default function App() {
           ))}
         </nav>
         <div className="mt-auto border-t border-ink-800/80 px-3 py-2.5">
-          <div className="text-[10px] text-slate-500">AMD 多引擎控制台</div>
-          <div className="mt-1 flex items-center justify-between gap-1">
-            <span className="font-mono text-[11px] text-slate-400">v0.3.0</span>
+          <div className="flex items-center justify-between gap-1">
+            <span className="font-mono text-[11px] text-slate-400">
+              {version ? `v${version}` : "…"}
+            </span>
             <button
               type="button"
               onClick={() => setShowUpdate(true)}
@@ -173,11 +184,11 @@ export default function App() {
               title={
                 updateInfo?.has_update
                   ? `发现新版本 v${updateInfo.latest_version}`
-                  : "检查更新与依赖引擎状态"
+                  : "检查更新与引擎状态"
               }
             >
               {updateInfo?.has_update && (
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-accent" />
+                <span className="pulse-dot-accent inline-block h-1.5 w-1.5 rounded-full bg-accent" />
               )}
               检查更新
             </button>
@@ -195,7 +206,7 @@ export default function App() {
           {headerModel && (
             <span
               className="hidden items-center gap-1.5 rounded border border-ink-700 bg-ink-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:flex"
-              title={`${headerModel.mode === "kvmem" ? "KVMem 256K" : headerModel.mode === "llama" ? "llama-server (通用)" : "标准 Radiance"} · ${headerModel.label}`}
+              title={`${headerModel.mode === "kvmem" ? "KVMem" : headerModel.mode === "llama" ? "llama-server" : "标准 · radiance"} · ${headerModel.label}`}
             >
               <span
                 className={
@@ -239,7 +250,7 @@ export default function App() {
                 {loadPct != null && (
                   <span className="h-1 w-14 overflow-hidden rounded bg-ink-600">
                     <span
-                      className="block h-full rounded-r bg-accent transition-[width] duration-300"
+                      className="progress-shimmer block h-full rounded-r bg-accent transition-[width] duration-300"
                       style={{ width: `${loadPct}%` }}
                     />
                   </span>
@@ -253,6 +264,9 @@ export default function App() {
                   : "bg-ink-700 text-slate-400"
               }`}
             >
+              {online && (
+                <span className="pulse-dot-ok inline-block h-1.5 w-1.5 rounded-full bg-ok" />
+              )}
               <Radio size={12} className={online ? "text-ok" : ""} />
               {online
                 ? `在线 ${status?.address ?? ""}`
@@ -262,24 +276,26 @@ export default function App() {
         </header>
 
         <main className="min-h-0 flex-1 overflow-auto">
-          {page === "service" && (
-            <ServicePage
-              status={status}
-              health={health}
-              onNavigate={setPage}
-            />
-          )}
-          {page === "models" && (
-            <ModelsPage
-              status={status}
-              onGoConfig={() => setPage("config")}
-            />
-          )}
-          {page === "config" && <ConfigPage />}
-          {page === "tune" && <TunePage online={online} />}
-          {page === "connect" && (
-            <ConnectPage status={status} online={online} />
-          )}
+          <div key={page} className="anim-page-in h-full">
+            {page === "service" && (
+              <ServicePage
+                status={status}
+                health={health}
+                onNavigate={setPage}
+              />
+            )}
+            {page === "models" && (
+              <ModelsPage
+                status={status}
+                onGoConfig={() => setPage("config")}
+              />
+            )}
+            {page === "config" && <ConfigPage />}
+            {page === "tune" && <TunePage online={online} />}
+            {page === "connect" && (
+              <ConnectPage status={status} online={online} />
+            )}
+          </div>
         </main>
       </div>
 

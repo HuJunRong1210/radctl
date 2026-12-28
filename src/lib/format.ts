@@ -66,26 +66,54 @@ export function verdictBadgeCls(verdict: string): string {
 }
 
 /**
- * 判断模型是否受当前 KVMem 后端（radiance 2.2.0：仅 qwen35 插件）支持。
- * 优先使用 rad-info 解析出的 architecture，缺失时按文件名保守判断。
+ * 判断模型是否受当前 KVMem 后端支持。
+ * 优先依据后端从 `<radiance_home>/architectures/*.so` 动态读取的 supportedArchs，
+ * 缺失时仅作保守兜底。
  */
 export function isKvmemModelSupported(
   architecture: string | null | undefined,
   nameOrPath?: string | null,
+  supportedArchs?: string[] | null,
 ): boolean {
   const lowerPath = (nameOrPath ?? "").toLowerCase();
   if (lowerPath.endsWith(".gguf")) return false;
   const arch = (architecture ?? "").trim().toLowerCase();
+  if (arch && supportedArchs && supportedArchs.length > 0) {
+    return supportedArchs.some((p) => {
+      const low = p.toLowerCase();
+      return arch === low || arch.startsWith(low);
+    });
+  }
   if (arch) {
     return arch.startsWith("qwen35") || arch.startsWith("qwen3_5") || arch.startsWith("qwen3.5");
   }
-  if (lowerPath.includes("qwen4")) return false;
-  return (
-    lowerPath.includes("qwen3.5") ||
-    lowerPath.includes("qwen35") ||
-    lowerPath.includes("qwen3.8") ||
-    lowerPath.includes("qwen38")
-  );
+  if (supportedArchs && supportedArchs.length > 0) {
+    return supportedArchs.some((p) => lowerPath.includes(p.toLowerCase()));
+  }
+  return false;
+}
+
+/** 按模型训练上下文动态生成常用快捷档位（不超出模型上限）。 */
+export function buildCtxQuickValues(
+  nCtxTrain?: number | null,
+  maxCap?: number,
+): Array<{ label: string; value: number }> {
+  const candidates: Array<{ label: string; value: number }> = [
+    { label: "32K", value: 32768 },
+    { label: "64K", value: 65536 },
+    { label: "128K", value: 131072 },
+    { label: "256K", value: 262144 },
+  ];
+  const limit =
+    maxCap && maxCap > 0
+      ? nCtxTrain && nCtxTrain > 0
+        ? Math.min(nCtxTrain, maxCap)
+        : maxCap
+      : nCtxTrain && nCtxTrain > 0
+        ? nCtxTrain
+        : 262144;
+  const filtered = candidates.filter((c) => c.value <= limit);
+  return filtered.length > 0 ? filtered.slice(-3) : [candidates[0]];
 }
 
 export function parseCardList(raw: string | undefined): number[] {

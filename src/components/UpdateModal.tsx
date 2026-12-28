@@ -112,12 +112,12 @@ export default function UpdateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="anim-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !updating) onClose();
       }}
     >
-      <div className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl shadow-black/70">
+      <div className="anim-modal-in flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl shadow-black/70">
         {/* 标题栏 */}
         <div className="flex items-center justify-between border-b border-ink-800 px-4 py-3">
           <div className="flex items-center gap-2">
@@ -213,7 +213,7 @@ export default function UpdateModal({
                 <div className="h-1.5 w-full overflow-hidden rounded bg-ink-800">
                   <div
                     className={`h-full rounded transition-[width] duration-150 ${
-                      progress.phase === "done" ? "bg-ok" : "bg-accent"
+                      progress.phase === "done" ? "bg-ok" : "progress-shimmer bg-accent"
                     }`}
                     style={{ width: `${progress.total > 0 ? pct : 100}%` }}
                   />

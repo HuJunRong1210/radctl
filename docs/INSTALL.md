@@ -236,19 +236,19 @@ grep -cvE '^(radtune|machine|#|$)' ~/.local/share/radiance-home/tune/*.tune
 ```bash
 mkdir -p ~/Applications && cd ~/Applications
 
-# 从 GitHub Releases 下载 v0.2.0 与校验文件
-curl -fSL -O "https://github.com/HuJunRong1210/radctl/releases/download/v0.2.0/radctl_0.2.0_amd64.AppImage"
-curl -fSL -O "https://github.com/HuJunRong1210/radctl/releases/download/v0.2.0/radctl_0.2.0_amd64.AppImage.sha256"
+# 从 GitHub Releases 下载 v0.3.0 与校验文件
+curl -fSL -O "https://github.com/HuJunRong1210/radctl/releases/download/v0.3.0/radctl_0.3.0_amd64.AppImage"
+curl -fSL -O "https://github.com/HuJunRong1210/radctl/releases/download/v0.3.0/radctl_0.3.0_amd64.AppImage.sha256"
 
 # 校验 SHA-256
-sha256sum -c radctl_0.2.0_amd64.AppImage.sha256
+sha256sum -c radctl_0.3.0_amd64.AppImage.sha256
 
 # 赋予执行权限并启动
-chmod +x radctl_0.2.0_amd64.AppImage
-./radctl_0.2.0_amd64.AppImage
+chmod +x radctl_0.3.0_amd64.AppImage
+./radctl_0.3.0_amd64.AppImage
 ```
 
-> 若从旧版 `0.1.0` 升级，直接替换 `~/Applications/` 下的 AppImage 即可；原有 `~/.config/radctl/settings.json` 会保留。
+> 后续新版本可在 `radctl` 左下角点击 **`检查更新`** 自动从 GitHub Releases 下载校验并原子替换 AppImage；弹窗同时显示 `radiance` / `KVMem` / `llama-server` 安装状态。若从旧版手动升级，直接替换 `~/Applications/` 下的 AppImage 即可，原有 `~/.config/radctl/settings.json` 会保留。
 
 ### 方式 B：从源码构建与打包 AppImage
 
@@ -274,7 +274,7 @@ npm run tauri build
 
 产物位于：
 ```text
-src-tauri/target/release/bundle/appimage/radctl_0.2.0_amd64.AppImage
+src-tauri/target/release/bundle/appimage/radctl_0.3.0_amd64.AppImage
 ```
 
 ---
@@ -287,7 +287,8 @@ src-tauri/target/release/bundle/appimage/radctl_0.2.0_amd64.AppImage
 2. 切回「**服务**」页，检查启动前自检灯号（显存空闲 / 内存可用 / `.tune` 缓存）。
 3. 选择模式：
    - **标准 · Radiance**：运行 Qwen4 `128K` 或 Qwen3.8 `70K`。
-   - **⚡ KVMem (256K)**：运行 Qwen3.8 `256K`（默认关闭 SSD 溢出，纯显存 + RAM）。
+   - **⚡ KVMem**：运行 Qwen3.8 等支持 `KVMem` 插件的 `.rad` 模型（默认关闭 SSD 溢出，纯显存 + RAM）。
+   - **llama-server**：运行任意 `.gguf` 模型（Arch/CachyOS 可选装 `yay -S llama.cpp-vulkan` 或 `llama.cpp-rocm`）。
 4. 点击 **启动**，等待状态变为 `Running` 后，可点击 **Dashboard** 打开 `http://127.0.0.1:8000` 查看实时指标。
 
 ### 9.2 命令行快速自检 API

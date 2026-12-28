@@ -426,7 +426,7 @@ pub fn plan_model_fit(
 
     let want_kvmem = pref == "kvmem";
     if want_kvmem && !is_qwen35 {
-        notes.push("当前 KVMem 后端（radiance 2.2.0）仅提供 qwen35/qwen3.8 插件，不支持该架构；已自动推荐 standard 模式。".into());
+        notes.push("当前 KVMem 插件不支持该模型架构，已回退到 standard 模式。".into());
     }
 
     let use_kvmem = want_kvmem && is_qwen35;
@@ -588,7 +588,7 @@ pub fn plan_model_fit(
         notes.push("qwen4exp 架构需要 state-cache-dtype: f32（fp8 插件不支持 f16 recurrent state）。".into());
     }
     if use_kvmem {
-        notes.push("KVMem 模式 KV 精度固定为 bf16（radiance 2.2.0 的 qwen35_w8a8 暂不支持 i8/fp8 KV）。".into());
+        notes.push("KVMem 模式 KV 精度固定为 bf16。".into());
     }
 
     let tp = if is_multi { eff_gpus.len() as u64 } else { 1 };

@@ -493,7 +493,7 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
         },
         EnvCheckItem {
             key: "kvmem".into(),
-            label: "KVMem 256K 引擎".into(),
+            label: "KVMem 引擎".into(),
             ok: kvmem_ok,
             value: if kvmem_ok { settings.kvmem.binary.clone() } else { "未编译（可选）".into() },
             hint: if kvmem_ok { None } else { Some("bash scripts/build-kvmem-radiance.sh".into()) },

@@ -71,7 +71,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             return (
               <div
                 key={item.id}
-                className={`pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2 text-xs shadow-2xl shadow-black/60 backdrop-blur ${
+                className={`anim-toast-in pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2 text-xs shadow-2xl shadow-black/60 backdrop-blur ${
                   isErr
                     ? "border-err/40 bg-[#1a0f14]/95 text-err"
                     : isOk

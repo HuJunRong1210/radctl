@@ -21,12 +21,13 @@ export default function ConnectPage({
   online: boolean;
 }) {
   const gToast = useToast();
-  const [modelId, setModelId] = useState("qwen38");
-  const [displayName, setDisplayName] = useState("Qwen3.8 27B IQ3R v4 (Local)");
-  const [contextLimit, setContextLimit] = useState(70000);
+  const [modelId, setModelId] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [contextLimit, setContextLimit] = useState(0);
   const [outputLimit, setOutputLimit] = useState(16384);
-  const [hasImage, setHasImage] = useState(true);
-  const [efforts, setEfforts] = useState<string[]>(["low", "medium", "high"]);
+  const [hasImage, setHasImage] = useState(false);
+  const [efforts, setEfforts] = useState<string[]>([]);
+  const [providerLabel, setProviderLabel] = useState("Local");
   const [detectedKv, setDetectedKv] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -37,26 +38,33 @@ export default function ConnectPage({
   const rootUrl = `http://${addr}`;
 
   const autoDetect = async () => {
-    let isKvmem = false;
+    let isNonStandard = false;
+    let detectedId = "";
     try {
       const s = await settingsLoad();
       const rawMode = status?.engine_mode ?? s.engine_mode;
       const effMode =
         rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
       if (effMode === "kvmem") {
-        isKvmem = true;
-        setModelId(s.kvmem.model_name || "qwen38");
-        setContextLimit(s.kvmem.max_model_len || 262144);
+        isNonStandard = true;
+        setProviderLabel("KVMem");
+        const dn = displayModelName(s.kvmem.model_path) || s.kvmem.model_name;
+        detectedId = s.kvmem.model_name || dn;
+        setModelId(detectedId);
+        setContextLimit(s.kvmem.max_model_len || 0);
         setHasImage(false);
-        const dn = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "qwen38";
-        setDisplayName(`${dn} (KVMem 256K)`);
+        setDisplayName(dn || "");
       } else if (effMode === "llama") {
-        isKvmem = true; // 跳过 radiance.yaml 覆盖
-        const dn = displayModelName(s.llama.model_path) || s.llama.model_name || "local-gguf";
-        setModelId(s.llama.model_name || dn);
-        setContextLimit(s.llama.ctx_size || 32768);
+        isNonStandard = true;
+        setProviderLabel("llama-server");
+        const dn = displayModelName(s.llama.model_path) || s.llama.model_name;
+        detectedId = s.llama.model_name || dn;
+        setModelId(detectedId);
+        setContextLimit(s.llama.ctx_size || 0);
         setHasImage(Boolean(s.llama.mmproj_path));
-        setDisplayName(`${dn} (llama-server)`);
+        setDisplayName(dn || "");
+      } else {
+        setProviderLabel("Radiance");
       }
     } catch {
       // ignore
@@ -65,7 +73,8 @@ export default function ConnectPage({
       const cfg = await configLoad();
       const ex = extractForm(cfg.yaml);
       const first = ex.form?.models[0];
-      if (first && !isKvmem) {
+      if (first && !isNonStandard) {
+        detectedId = first.name;
         setModelId(first.name);
         if (first.fields["model"]) {
           const info = await modelInspect(first.fields["model"]).catch(
@@ -73,7 +82,7 @@ export default function ConnectPage({
           );
           if (info) {
             setHasImage(info.has_vision);
-            setDisplayName(`${first.name} (${info.name.replace(/\.rad$/i, "")})`);
+            setDisplayName(displayModelName(info.name));
           }
         }
         const maxLen = Number(first.fields["max-model-len"] ?? 0);
@@ -88,16 +97,17 @@ export default function ConnectPage({
       const d = await runtimeDiagnostics();
       const kv = d.vram?.kv_tokens ?? null;
       setDetectedKv(kv);
-      if (!isKvmem && kv && kv > 4096) {
+      if (!isNonStandard && kv && kv > 4096) {
         setContextLimit(Math.floor((kv - 1800) / 1000) * 1000);
       }
       const mData = (d.models as { data?: Array<{ id?: string; capabilities?: { reasoning_efforts?: string[]; image?: boolean } }> } | null)?.data;
-      const hit = mData?.find((m) => m.id === modelId) ?? mData?.[0];
+      const hit = (detectedId ? mData?.find((m) => m.id === detectedId) : undefined) ?? mData?.[0];
+      if (hit?.id && !detectedId) setModelId(hit.id);
       if (hit?.capabilities) {
         if (typeof hit.capabilities.image === "boolean") {
           setHasImage(hit.capabilities.image);
         }
-        if (Array.isArray(hit.capabilities.reasoning_efforts) && hit.capabilities.reasoning_efforts.length > 0) {
+        if (Array.isArray(hit.capabilities.reasoning_efforts)) {
           setEfforts(hit.capabilities.reasoning_efforts);
         }
       }
@@ -120,7 +130,7 @@ export default function ConnectPage({
     setMsg(null);
     try {
       const path = await opencodeSync({
-        modelId: modelId.trim() || "qwen38",
+        modelId: modelId.trim() || "local",
         displayName: displayName.trim() || modelId.trim() || "Local Model",
         contextLimit,
         outputLimit,
@@ -144,11 +154,13 @@ export default function ConnectPage({
     setTimeout(() => setCopied(null), 1500);
   };
 
+  const providerKey =
+    providerLabel === "llama-server" ? "llama" : providerLabel.toLowerCase();
   const codexSnippet = `model = "${modelId}"
-model_provider = "radiance"
+model_provider = "${providerKey}"
 
-[model_providers.radiance]
-name = "Radiance (Local)"
+[model_providers.${providerKey}]
+name = "${providerLabel} (Local)"
 base_url = "${baseUrl}"
 wire_api = "responses"`;
 

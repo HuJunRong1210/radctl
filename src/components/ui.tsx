@@ -190,7 +190,7 @@ export function Select({
               maxHeight: pos.maxHeight,
               zIndex: 9999,
             }}
-            className="overflow-y-auto rounded-md border border-ink-700 bg-[#0c1220] p-1 shadow-2xl shadow-black/70"
+            className="anim-pop-in overflow-y-auto rounded-md border border-ink-700 bg-[#0c1220] p-1 shadow-2xl shadow-black/70"
           >
             {options.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-slate-500">

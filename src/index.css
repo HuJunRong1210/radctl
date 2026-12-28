@@ -40,3 +40,177 @@ textarea:focus-visible {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ---------- 轻量克制动画体系（纯 transform / opacity） ---------- */
+
+@keyframes rad-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rad-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rad-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rad-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rad-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rad-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes rad-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--rad-ring, rgba(52, 211, 153, 0.5));
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(52, 211, 153, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+@keyframes rad-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.anim-page-in {
+  animation: rad-page-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-card-in {
+  animation: rad-card-in 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-pop-in {
+  transform-origin: top left;
+  animation: rad-pop-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-fade-in {
+  animation: rad-fade-in 150ms ease-out both;
+}
+
+.anim-modal-in {
+  animation: rad-modal-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-toast-in {
+  animation: rad-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pulse-dot-ok {
+  --rad-ring: rgba(52, 211, 153, 0.45);
+  animation: rad-pulse-ring 2.2s ease-out infinite;
+}
+
+.pulse-dot-accent {
+  --rad-ring: rgba(111, 155, 255, 0.5);
+  animation: rad-pulse-ring 2s ease-out infinite;
+}
+
+.pulse-dot-warn {
+  --rad-ring: rgba(251, 191, 36, 0.45);
+  animation: rad-pulse-ring 1.6s ease-out infinite;
+}
+
+.progress-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  animation: rad-shimmer 1.5s linear infinite;
+}
+
+button:not(:disabled):not([role="option"]):not([role="combobox"]) {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 130ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button:not(:disabled):not([role="option"]):not([role="combobox"]):active {
+  transform: scale(0.975);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-page-in,
+  .anim-card-in,
+  .anim-pop-in,
+  .anim-fade-in,
+  .anim-modal-in,
+  .anim-toast-in,
+  .pulse-dot-ok,
+  .pulse-dot-accent,
+  .pulse-dot-warn,
+  .progress-shimmer::after {
+    animation: none !important;
+  }
+
+  button:not(:disabled):not([role="option"]):not([role="combobox"]):active {
+    transform: none !important;
+  }
+}

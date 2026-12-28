@@ -77,7 +77,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   const [models, setModels] = useState<RadModelInfo[]>([]);
   const [plans, setPlans] = useState<Record<string, FitPlan>>({});
   const [extraPaths, setExtraPaths] = useState<string[]>([]);
-  const [activeSlot, setActiveSlot] = useState<string>("qwen38");
+  const [activeSlot, setActiveSlot] = useState<string>("");
   const [slots, setSlots] = useState<Array<{ name: string; modelPath: string }>>([]);
   const [newDir, setNewDir] = useState("");
   const [editingPath, setEditingPath] = useState<string | null>(null);

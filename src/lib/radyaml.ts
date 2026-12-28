@@ -34,7 +34,7 @@ export const MEMORY_FIELDS: FieldSpec[] = [
   { key: "cards", label: "GPU 卡 cards", kind: "text", optional: true, list: true, hint: 'all 或列表，如 "0,1"' },
   { key: "gpu-headroom-mib", label: "每卡 VRAM 余量 gpu-headroom-mib", kind: "number", optional: true },
   { key: "gpu-memory-mib", label: "每卡 VRAM 预算 gpu-memory-mib", kind: "number", optional: true, hint: "与 headroom 互斥" },
-  { key: "host-headroom-mib", label: "主机内存余量 host-headroom-mib", kind: "number", optional: true, hint: "默认 4096；Qwen4 15GB 内存建议 2048" },
+  { key: "host-headroom-mib", label: "主机内存余量 host-headroom-mib", kind: "number", optional: true, hint: "保留给系统与桌面的内存余量（MiB），小内存机器可适当调低" },
   { key: "disk-tier", label: "磁盘分层目录 disk-tier", kind: "text", optional: true },
 ];
 

@@ -36,7 +36,9 @@
 5 页侧栏控制台结构：
 
 1. **服务**
-   - **三引擎互斥控制**：`标准 · Radiance`（RDNA4 `.rad` 极速）↔ `⚡ KVMem (256K)` ↔ `llama-server`（Vulkan / ROCm / CPU，支持全部 AMD 显卡与任意 `.gguf`）
+   - **三引擎互斥控制**：`标准 · Radiance`（RDNA4 `.rad` 极速）↔ `⚡ KVMem` ↔ `llama-server`（Vulkan / ROCm / CPU，支持全部 AMD 显卡与任意 `.gguf`）
+   - **动态模型信息联动**：切换下拉模型或运行模式时，顶部摘要条实时预览（标 **`待切换`**）实际架构、量化、KV/State、上下文与分层参数，自动隐藏 `(none)` 等无效标签
+   - **轻量纯 CSS 动效**：页面/卡片/浮层/Toast 平滑过渡、状态呼吸灯与进度条微光（支持 `prefers-reduced-motion`）
    - **全系列 AMD 显卡识别与多卡环境变量**：通过 KFD Topology `location_id` / `drm_render_minor` 精准匹配 BDF，完整识别独立显卡与核显/APU（`VRAM + GTT` 统一内存）；支持按卡勾选、`HIP_VISIBLE_DEVICES`、`HSA_OVERRIDE_GFX_VERSION`（带推荐一键填入）、`VK_ICD_FILENAMES`、`ROCM_PATH`
    - **硬件自适应配参（「智能适配硬件」）**：按本机显存、APU 统一内存、系统 RAM、ReBAR 与显卡代际动态计算 KVMem / `llama-server` 参数，告别写死的单卡预设
    - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
@@ -57,7 +59,10 @@
 5. **接入**
    - **OpenCode Desktop 一键同步**：适配全部 3 种引擎模式，自动从 `/v1/models`、`/diagnostics` 或 `llama-server` 参数读取上下文上限与能力，安全合并写入 `~/.config/opencode/opencode.json`
    - 一键复制模板：Codex Desktop、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
-6. **系统托盘常驻 & 单实例**
+6. **在线更新与依赖引擎状态**
+   - 侧栏底部版本号（动态读取 `app_version`）旁内置 **`检查更新`** 入口：启动静默检查 GitHub Releases、AppImage 流式下载 + `sha256sum` 校验 + 原子替换升级
+   - 同弹窗实时检测 **`radiance` / `KVMem` / `llama-server`** 安装状态、路径、真实版本及支持架构（动态扫描 `architectures/*.so` 与构建配置）
+7. **系统托盘常驻 & 单实例**
    - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance`、`radiance-kvmem-server` 与 `llama-server`
 
 ---
@@ -75,7 +80,7 @@
    ./radctl_0.3.0_amd64.AppImage
    ```
 2. 按 [docs/MODELS.md](docs/MODELS.md) 下载模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换占位路径。
-3. 如需使用 **KVMem 256K 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。
+3. 如需使用 **KVMem 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。
 
 ### 方式二：从源码构建
 

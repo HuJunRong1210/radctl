@@ -1,6 +1,6 @@
 # KVMem + Radiance（Linux 通用 RDNA4）构建与运行指南
 
-`radctl v0.2.0` 已集成 **KVMem 256K 模式**（**默认关闭 SSD 溢出**，纯显存 + 系统 RAM，零 SSD 写入；如需 SSD 分层可按需勾选开启）。
+`radctl v0.3.0` 已集成 **KVMem 模式**（**默认关闭 SSD 溢出**，纯显存 + 系统 RAM，零 SSD 写入；如需 SSD 分层可按需勾选开启）。
 
 > **重要兼容性与互斥说明**
 > - 当前 `kvmem/kvmem`（参考提交 `b04f2d6`）的 Radiance 后端基于锁定版 **`radiance 2.2.0`（ABI `1263927339`）**，本仓库脚本编译支持 **RDNA4（`gfx1200;gfx1201`）**。
@@ -53,7 +53,7 @@ bash scripts/build-kvmem-radiance.sh
 ### 2.1 在 `radctl` 中运行（推荐）
 
 1. 打开 `radctl` →「**服务**」页。
-2. 在运行模式中切换为 **`⚡ KVMem (256K)`**（若标准 `radiance` 正在运行，会自动先停后起）。
+2. 在运行模式中切换为 **`⚡ KVMem`**（若其他引擎正在运行，会自动先停后起）。
 3. **SSD 溢出默认关闭**，支持一键预设按钮：`推荐 f16` / `无损 f32` / `高吞吐 512`。
 4. 15 GiB RAM 主机建议保持 `host_mib: 3584`、`budget_tokens: 13312`、`replay_tokens: 4096`、`max_batched_tokens: 256`。
 

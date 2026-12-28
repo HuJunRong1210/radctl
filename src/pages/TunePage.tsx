@@ -22,6 +22,7 @@ import {
   dashboardOpen,
   dashboardOpened,
   envCheck,
+  gpuPlanModel,
   memoryDropCaches,
   memoryFlushSwap,
   memoryInspect,
@@ -44,6 +45,7 @@ import {
 } from "../lib/ipc";
 import { extractForm } from "../lib/radyaml";
 import {
+  buildCtxQuickValues,
   displayModelName,
   fmtBytes,
   fmtNum,
@@ -97,7 +99,7 @@ export default function TunePage({ online }: { online: boolean }) {
   // rad-tune
   const [tStatus, setTStatus] = useState<TuneStatus | null>(null);
   const [tuneModel, setTuneModel] = useState("");
-  const [tuneCtx, setTuneCtx] = useState(71680);
+  const [tuneCtx, setTuneCtx] = useState(0);
   const [tuneMaxTok, setTuneMaxTok] = useState(512);
   const [tuneKv, setTuneKv] = useState<"i8" | "bf16">("i8");
   const [tuning, setTuning] = useState(false);
@@ -108,7 +110,7 @@ export default function TunePage({ online }: { online: boolean }) {
   const logBoxRef = useRef<HTMLDivElement>(null);
 
   // bench
-  const [modelId, setModelId] = useState("qwen38");
+  const [modelId, setModelId] = useState("");
   const [benchPrompt, setBenchPrompt] = useState(PROMPT_PRESETS[0].prompt);
   const [benchMaxTok, setBenchMaxTok] = useState(PROMPT_PRESETS[0].maxTokens);
   const [benchTemp, setBenchTemp] = useState(0.2);
@@ -771,17 +773,29 @@ export default function TunePage({ online }: { online: boolean }) {
                 onChange={(v) => {
                   setTuneModel(v);
                   const m = localModels.find((x) => x.path === v);
-                  if (m?.architecture === "qwen4exp") {
-                    setTuneCtx(131072);
-                    setTuneMaxTok(256);
-                    setTuneKv("i8");
-                  } else if (m?.architecture === "qwen35") {
-                    setTuneCtx(71680);
-                    setTuneMaxTok(512);
-                    setTuneKv("i8");
-                  } else if (m?.n_ctx_train) {
-                    setTuneCtx(Math.min(m.n_ctx_train, 131072));
-                  }
+                  if (!m) return;
+                  gpuPlanModel({
+                    file_size: m.file_size,
+                    format_kind: m.format_kind,
+                    architecture: m.architecture,
+                    n_layers: m.n_layers,
+                    n_ctx_train: m.n_ctx_train,
+                    n_expert: m.n_expert,
+                    has_vision: m.has_vision,
+                    draft_arch: m.draft_arch,
+                    preferred_engine: "standard",
+                  })
+                    .then((plan) => {
+                      if (plan.recommended_ctx > 0) setTuneCtx(plan.recommended_ctx);
+                      const bt = plan.standard_preset?.max_num_batched_tokens;
+                      if (bt && bt > 0) setTuneMaxTok(bt);
+                      setTuneKv(
+                        plan.standard_preset?.kv_cache_dtype === "bf16" ? "bf16" : "i8",
+                      );
+                    })
+                    .catch(() => {
+                      if (m.n_ctx_train) setTuneCtx(m.n_ctx_train);
+                    });
                 }}
                 options={[
                   ...(tuneModel && !localModels.some((m) => m.path === tuneModel)
@@ -821,11 +835,10 @@ export default function TunePage({ online }: { online: boolean }) {
               title="max-ctx"
               placeholder="max-ctx"
               onChange={setTuneCtx}
-              quickValues={[
-                { label: "64K", value: 65536 },
-                { label: "70K", value: 71680 },
-                { label: "128K", value: 131072 },
-              ]}
+              quickValues={buildCtxQuickValues(
+                localModels.find((m) => m.path === tuneModel)?.n_ctx_train,
+                131072,
+              )}
             />
           </div>
           <div className="sm:col-span-2">
