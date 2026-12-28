@@ -1,6 +1,6 @@
 # radctl
 
-**radiance / KVMem 本地推理服务器的 Linux 桌面控制台（v0.2.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供模型库管理、单/多卡编排、KVMem 256K 双模式切换、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速与 OpenCode 一键接入。
+**radiance / KVMem / llama-server 本地推理服务器的 Linux 桌面控制台（v0.3.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供全系列 AMD 显卡识别、三引擎切换、类 Strata 模型库与自适应配参、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速、在线更新与 OpenCode 一键接入。
 
 仓库同时附带在 **AMD Ryzen 7 9800X3D + RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板、KVMem Linux 编译/启动脚本及从零安装指南。
 
@@ -68,11 +68,11 @@
 
 ### 方式一：直接使用 Release AppImage
 
-1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.2.0_amd64.AppImage` 与 `.sha256` 校验文件：
+1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.3.0_amd64.AppImage` 与 `.sha256` 校验文件：
    ```bash
-   sha256sum -c radctl_0.2.0_amd64.AppImage.sha256
-   chmod +x radctl_0.2.0_amd64.AppImage
-   ./radctl_0.2.0_amd64.AppImage
+   sha256sum -c radctl_0.3.0_amd64.AppImage.sha256
+   chmod +x radctl_0.3.0_amd64.AppImage
+   ./radctl_0.3.0_amd64.AppImage
    ```
 2. 按 [docs/MODELS.md](docs/MODELS.md) 下载模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换占位路径。
 3. 如需使用 **KVMem 256K 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。

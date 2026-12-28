@@ -9,6 +9,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  appCheckUpdate,
   configLoad,
   getServerStatus,
   healthLast,
@@ -20,6 +21,7 @@ import {
   type HealthPayload,
   type LoadProgress,
   type ServerStatus,
+  type UpdateCheckResult,
 } from "./lib/ipc";
 import { extractForm } from "./lib/radyaml";
 import { displayModelName } from "./lib/format";
@@ -28,6 +30,7 @@ import ModelsPage from "./pages/ModelsPage";
 import ConfigPage from "./pages/ConfigPage";
 import TunePage from "./pages/TunePage";
 import ConnectPage from "./pages/ConnectPage";
+import UpdateModal from "./components/UpdateModal";
 
 export type PageId = "service" | "models" | "config" | "tune" | "connect";
 
@@ -53,6 +56,19 @@ export default function App() {
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem" | "llama"; label: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [showUpdate, setShowUpdate] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      appCheckUpdate()
+        .then((r) => {
+          if (!r.error) setUpdateInfo(r);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     getServerStatus().then(setStatus).catch(() => {});
@@ -146,8 +162,26 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <div className="mt-auto px-4 py-3 text-[11px] text-slate-500">
-          AMD 多引擎控制台 · v0.3.0
+        <div className="mt-auto border-t border-ink-800/80 px-3 py-2.5">
+          <div className="text-[10px] text-slate-500">AMD 多引擎控制台</div>
+          <div className="mt-1 flex items-center justify-between gap-1">
+            <span className="font-mono text-[11px] text-slate-400">v0.3.0</span>
+            <button
+              type="button"
+              onClick={() => setShowUpdate(true)}
+              className="relative flex items-center gap-1 rounded bg-ink-800 px-2 py-0.5 text-[10px] text-slate-300 transition-colors hover:bg-ink-700 hover:text-white"
+              title={
+                updateInfo?.has_update
+                  ? `发现新版本 v${updateInfo.latest_version}`
+                  : "检查更新与依赖引擎状态"
+              }
+            >
+              {updateInfo?.has_update && (
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-accent" />
+              )}
+              检查更新
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -248,6 +282,14 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {showUpdate && (
+        <UpdateModal
+          initialUpdate={updateInfo}
+          onUpdateResult={setUpdateInfo}
+          onClose={() => setShowUpdate(false)}
+        />
+      )}
     </div>
   );
 }

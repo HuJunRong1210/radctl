@@ -556,3 +556,51 @@ export function onDownloadProgress(
 ): Promise<UnlistenFn> {
   return listen<DownloadTask>("download-progress", (e) => cb(e.payload));
 }
+
+// ---------- 在线更新 & 引擎状态 ----------
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string | null;
+  has_update: boolean;
+  release_url: string;
+  published_at: string | null;
+  notes: string | null;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  sha256_url: string | null;
+  is_appimage: boolean;
+  appimage_path: string | null;
+  error: string | null;
+}
+
+export interface UpdateProgress {
+  phase: "downloading" | "verifying" | "installing" | "done" | "error";
+  downloaded: number;
+  total: number;
+  message: string | null;
+}
+
+export interface EngineStatus {
+  key: string;
+  label: string;
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  note: string | null;
+}
+
+export const appCheckUpdate = () =>
+  invoke<UpdateCheckResult>("app_check_update");
+export const appApplyUpdate = (assetUrl: string, sha256Url: string | null) =>
+  invoke<string>("app_apply_update", { assetUrl, sha256Url });
+export const engineStatuses = () => invoke<EngineStatus[]>("engine_statuses");
+export const openExternalUrl = (url: string) =>
+  invoke<void>("open_external_url", { url });
+
+export function onUpdateProgress(
+  cb: (p: UpdateProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<UpdateProgress>("update-progress", (e) => cb(e.payload));
+}

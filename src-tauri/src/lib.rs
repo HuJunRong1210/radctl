@@ -16,6 +16,7 @@ mod poller;
 mod server;
 mod state;
 mod tray;
+mod updater;
 
 struct AppInner {
     mgr: Arc<ServerManager>,
@@ -403,6 +404,32 @@ fn opencode_sync(
     )
 }
 
+// ---------- 在线更新 & 引擎状态 ----------
+
+#[tauri::command]
+async fn app_check_update() -> updater::UpdateCheckResult {
+    updater::check_update().await
+}
+
+#[tauri::command]
+async fn app_apply_update(
+    app: tauri::AppHandle,
+    asset_url: String,
+    sha256_url: Option<String>,
+) -> Result<String, String> {
+    updater::download_and_apply_update(app, asset_url, sha256_url).await
+}
+
+#[tauri::command]
+fn engine_statuses() -> Vec<updater::EngineStatus> {
+    updater::check_engine_statuses()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_external_url(&url)
+}
+
 pub fn run() {
     let mgr = ServerManager::new(
         config::radiance_bin(),
@@ -472,7 +499,11 @@ pub fn run() {
             tune_status,
             tune_run,
             bench_run,
-            opencode_sync
+            opencode_sync,
+            app_check_update,
+            app_apply_update,
+            engine_statuses,
+            open_external_url
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
