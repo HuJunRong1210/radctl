@@ -1,6 +1,6 @@
 # radctl
 
-**radiance / KVMem / llama-server 本地推理服务器的 Linux 桌面控制台（v0.3.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供全系列 AMD 显卡识别、三引擎切换、类 Strata 模型库与自适应配参、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速、在线更新与 OpenCode 一键接入。
+**radiance / KVMem / llama-server 本地推理服务器的 Linux 桌面控制台（v0.4.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供全系列 AMD 显卡识别、三引擎切换、类 Strata 模型库与四维评分选型（借鉴 `llmfit`）、自适应配参、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速、在线更新、首次启动环境检测与 OpenCode 一键接入。
 
 仓库同时附带在 **AMD Ryzen 7 9800X3D + RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板、KVMem Linux 编译/启动脚本及从零安装指南。
 
@@ -44,8 +44,8 @@
    - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
 2. **模型库（3 标签）**
    - **本地模型**：统一扫描 `.rad` + `.gguf`（含分片 GGUF 聚合与 `mmproj` 自动关联），纯 Rust 解析 GGUF 文件头与 `RAD1/RAD2` 完整性校验；每张卡片实时显示**硬件匹配度评估**，支持一键 **「智能适配启动」**
-   - **精选目录**：内置 `.rad` 与 `.gguf` 热门模型（覆盖 6G–32G+ 与 APU），显示实测匹配度并支持一键下载或展开选择具体量化文件
-   - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，支持粘贴 `owner/repo` 或直链；内置 **`.part` 断点续传下载队列**（磁盘剩余空间预检、速度/ETA、暂停/续传、SHA-256 校验）
+   - **精选目录**：内置 `.rad` 与 `.gguf` 热门模型（覆盖 6G–32G+ 与 APU），显示**四维评分（适配/速度/质量/上下文）与估算 `tok/s`**，支持用途筛选（代码/推理/多模态/轻量）与排序
+   - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，**自动高亮 `本机推荐` 量化档位**，支持粘贴 `owner/repo` 或直链与 `.part` 断点续传下载队列
 3. **配置**
    - 表单 / YAML 双模式，基于 [eemeli/yaml](https://github.com/eemeli/yaml) 保留注释、键序与未知键
    - GPU 显卡图形化勾选（展示 `gfx`、`arch_family`、APU/GTT 与 ReBAR 状态）
@@ -59,9 +59,9 @@
 5. **接入**
    - **OpenCode Desktop 一键同步**：适配全部 3 种引擎模式，自动从 `/v1/models`、`/diagnostics` 或 `llama-server` 参数读取上下文上限与能力，安全合并写入 `~/.config/opencode/opencode.json`
    - 一键复制模板：Codex Desktop、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
-6. **在线更新与依赖引擎状态**
+6. **在线更新、源地址与首次启动环境检测**
    - 侧栏底部版本号（动态读取 `app_version`）旁内置 **`检查更新`** 入口：启动静默检查 GitHub Releases、AppImage 流式下载 + `sha256sum` 校验 + 原子替换升级
-   - 同弹窗实时检测 **`radiance` / `KVMem` / `llama-server`** 安装状态、路径、真实版本及支持架构（动态扫描 `architectures/*.so` 与构建配置）
+   - 同弹窗实时检测 **`radiance` / `KVMem` / `llama-server`** 状态与真实版本，提供各自**源仓库链接**及 `llmfit` 参考致谢；首次启动（或三引擎全缺失时）自动弹出本地依赖检测指引
 7. **系统托盘常驻 & 单实例**
    - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance`、`radiance-kvmem-server` 与 `llama-server`
 
@@ -73,11 +73,11 @@
 
 ### 方式一：直接使用 Release AppImage
 
-1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.3.0_amd64.AppImage` 与 `.sha256` 校验文件：
+1. 前往 [Releases](https://github.com/HuJunRong1210/radctl/releases) 下载 `radctl_0.4.0_amd64.AppImage` 与 `.sha256` 校验文件：
    ```bash
-   sha256sum -c radctl_0.3.0_amd64.AppImage.sha256
-   chmod +x radctl_0.3.0_amd64.AppImage
-   ./radctl_0.3.0_amd64.AppImage
+   sha256sum -c radctl_0.4.0_amd64.AppImage.sha256
+   chmod +x radctl_0.4.0_amd64.AppImage
+   ./radctl_0.4.0_amd64.AppImage
    ```
 2. 按 [docs/MODELS.md](docs/MODELS.md) 下载模型，复制 `configs/` 中对应模板为 `~/radiance.yaml` 并替换占位路径。
 3. 如需使用 **KVMem 模式**，按 [docs/KVMEM.md](docs/KVMEM.md) 运行 `bash scripts/build-kvmem-radiance.sh`。

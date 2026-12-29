@@ -23,10 +23,12 @@ import { useToast } from "./Toast";
 export default function UpdateModal({
   initialUpdate,
   onUpdateResult,
+  onOpenOnboarding,
   onClose,
 }: {
   initialUpdate: UpdateCheckResult | null;
   onUpdateResult: (r: UpdateCheckResult) => void;
+  onOpenOnboarding?: () => void;
   onClose: () => void;
 }) {
   const gToast = useToast();
@@ -293,6 +295,20 @@ export default function UpdateModal({
                         {eng.installed ? "已安装" : "未安装"}
                       </span>
                     )}
+                    {eng.source_url && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openExternalUrl(eng.source_url!).catch((e) =>
+                            gToast.error(String(e)),
+                          )
+                        }
+                        className="ml-auto flex items-center gap-0.5 text-[10px] text-accent hover:underline"
+                        title={eng.source_url}
+                      >
+                        源仓库 <ExternalLink size={10} />
+                      </button>
+                    )}
                   </div>
                   {eng.path && (
                     <div
@@ -311,6 +327,43 @@ export default function UpdateModal({
               ))}
               {engines.length === 0 && (
                 <div className="text-[11px] text-slate-500">正在检测引擎…</div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-800/80 pt-2 text-[10px] text-slate-500">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>参考致谢：</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openExternalUrl("https://github.com/AlexsJones/llmfit").catch(
+                      (e) => gToast.error(String(e)),
+                    )
+                  }
+                  className="text-slate-300 hover:text-accent hover:underline"
+                >
+                  llmfit ↗
+                </button>
+                <span className="text-ink-700">·</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openExternalUrl("https://github.com/HuJunRong1210/radctl").catch(
+                      (e) => gToast.error(String(e)),
+                    )
+                  }
+                  className="text-slate-300 hover:text-accent hover:underline"
+                >
+                  radctl ↗
+                </button>
+              </div>
+              {onOpenOnboarding && (
+                <button
+                  type="button"
+                  onClick={onOpenOnboarding}
+                  className="text-accent hover:underline"
+                >
+                  重跑依赖检测
+                </button>
               )}
             </div>
           </section>

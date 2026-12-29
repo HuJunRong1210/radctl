@@ -54,6 +54,20 @@ pub struct LlamaPlanPatch {
 }
 
 #[derive(Serialize, Clone, Debug)]
+pub struct FitScores {
+    /// 内存/显存适配度 (0..=100)
+    pub fit: u8,
+    /// 预估解码速度得分 (0..=100)
+    pub speed: u8,
+    /// 估算模型能力/量化质量分 (0..=100)
+    pub quality: u8,
+    /// 推荐上下文长度得分 (0..=100)
+    pub context: u8,
+    /// 加权综合分 (0..=100)
+    pub total: u8,
+}
+
+#[derive(Serialize, Clone, Debug)]
 pub struct FitPlan {
     /// excellent | tiered | disk_tiered | multi_gpu | apu_unified | tight | incompatible
     pub verdict: String,
@@ -65,11 +79,193 @@ pub struct FitPlan {
     pub est_vram_bytes: u64,
     pub est_ram_bytes: u64,
     pub recommended_ctx: u64,
+    /// 理论估算解码速度 (tok/s)，仅供参考
+    pub est_tps: Option<f64>,
+    pub scores: FitScores,
     pub selected_gpu_indices: Vec<u32>,
     pub notes: Vec<String>,
     pub standard_preset: Option<ModelPreset>,
     pub kvmem_patch: Option<KvmemPlanPatch>,
     pub llama_patch: Option<LlamaPlanPatch>,
+}
+
+/// 依据显卡代际/型号估算单卡显存带宽（GB/s），用于速度相对估算。
+fn estimate_gpu_bw_gbps(g: &GpuInfo) -> f64 {
+    if g.is_apu {
+        // 统一内存 APU（如 Strix Halo ~256 GB/s，常规 DDR5 双通道 ~90 GB/s）
+        if g.vram_total + g.gtt_total >= 48 * GIB {
+            return 256.0;
+        }
+        return 96.0;
+    }
+    let name = g.name.to_ascii_lowercase();
+    let vram_gib = g.vram_total as f64 / GIB as f64;
+    match g.arch_family.as_str() {
+        "RDNA4" => {
+            if name.contains("9070") || name.contains("r9700") || vram_gib >= 15.0 {
+                640.0
+            } else {
+                320.0
+            }
+        }
+        "RDNA3" => {
+            if name.contains("7900 xtx") || vram_gib >= 22.0 {
+                960.0
+            } else if name.contains("7900") || vram_gib >= 18.0 {
+                800.0
+            } else if vram_gib >= 15.0 {
+                624.0
+            } else {
+                432.0
+            }
+        }
+        "RDNA2" => {
+            if vram_gib >= 15.0 {
+                512.0
+            } else if vram_gib >= 11.0 {
+                384.0
+            } else {
+                256.0
+            }
+        }
+        "CDNA" | "CDNA2" | "CDNA3" => 1600.0,
+        _ => 320.0,
+    }
+}
+
+fn compute_scores_and_tps(
+    input: &PlanInput,
+    verdict: &str,
+    engine: &str,
+    eff_gpus: &[GpuInfo],
+    rec_ctx: u64,
+    active_gib: f64,
+    is_qwen4_exp: bool,
+    is_moe: bool,
+    n_gpu_layers: Option<i32>,
+    n_layers: Option<u64>,
+) -> (Option<f64>, FitScores) {
+    let fit_score: u8 = match verdict {
+        "excellent" => 96,
+        "multi_gpu" => 92,
+        "apu_unified" => 88,
+        "disk_tiered" => 82,
+        "tiered" => 74,
+        "tight" => 52,
+        _ => 18,
+    };
+
+    // 活跃权重量估算（GB）
+    let active_bytes_gib = if is_qwen4_exp {
+        // ~3B/35B 激活 + 共享主干
+        (active_gib * 0.24).max(1.8)
+    } else if is_moe {
+        (active_gib * 0.28).max(1.8)
+    } else {
+        active_gib.max(1.0)
+    };
+
+    let total_bw: f64 = if eff_gpus.is_empty() {
+        48.0
+    } else {
+        eff_gpus.iter().map(estimate_gpu_bw_gbps).sum::<f64>()
+    };
+
+    let has_draft = input.draft_arch.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+    let est_tps = if verdict == "incompatible" {
+        None
+    } else if eff_gpus.is_empty() || n_gpu_layers == Some(0) {
+        Some(((48.0 / active_bytes_gib) * 0.65).clamp(0.5, 45.0))
+    } else {
+        let engine_eff = match engine {
+            "standard" => {
+                let base = if is_qwen4_exp { 0.72 } else { 0.62 };
+                if has_draft { base * 1.95 } else { base }
+            }
+            "kvmem" => {
+                if has_draft { 0.85 } else { 0.42 }
+            }
+            _ => 0.58, // llama-server
+        };
+        let offload_factor = match (n_gpu_layers, n_layers) {
+            (Some(ngl), Some(nl)) if ngl > 0 && nl > 0 && (ngl as u64) < nl => {
+                let ratio = (ngl as f64 / nl as f64).clamp(0.1, 1.0);
+                ratio * ratio * 0.85 + 0.15
+            }
+            _ => match verdict {
+                "disk_tiered" => 0.86,
+                "tiered" => 0.58,
+                "tight" => 0.68,
+                _ => 1.0,
+            },
+        };
+        let raw = (total_bw / active_bytes_gib) * engine_eff * offload_factor;
+        Some((raw.clamp(1.0, 500.0) * 10.0).round() / 10.0)
+    };
+
+    let speed_score: u8 = match est_tps {
+        None => 0,
+        Some(t) => {
+            // 5 t/s -> ~25, 30 t/s -> ~55, 100 t/s -> ~78, 250+ t/s -> 95+
+            let s = (t.max(1.0).ln() / 320.0_f64.ln()) * 98.0;
+            s.round().clamp(5.0, 99.0) as u8
+        }
+    };
+
+    // 质量分：综合模型有效规模（扣除 n-gram 查表后仍保留 MoE 能力奖励）
+    let model_gib = input.file_size as f64 / GIB as f64;
+    let q_base: f64 = if is_qwen4_exp {
+        90.0
+    } else if is_moe && model_gib >= 24.0 {
+        86.0
+    } else if is_moe && model_gib >= 14.0 {
+        80.0
+    } else if model_gib >= 20.0 {
+        85.0
+    } else if model_gib >= 12.0 {
+        78.0
+    } else if model_gib >= 7.0 {
+        68.0
+    } else if model_gib >= 4.0 {
+        58.0
+    } else {
+        48.0
+    };
+    let quality_score = (q_base + if input.has_vision { 3.0 } else { 0.0 })
+        .round()
+        .clamp(35.0, 98.0) as u8;
+
+    let context_score: u8 = if rec_ctx >= 262_144 {
+        98
+    } else if rec_ctx >= 131_072 {
+        90
+    } else if rec_ctx >= 65_536 {
+        80
+    } else if rec_ctx >= 32_768 {
+        68
+    } else if rec_ctx >= 16_384 {
+        55
+    } else {
+        40
+    };
+
+    let total = (fit_score as f64 * 0.40
+        + speed_score as f64 * 0.25
+        + quality_score as f64 * 0.25
+        + context_score as f64 * 0.10)
+        .round()
+        .clamp(0.0, 100.0) as u8;
+
+    (
+        est_tps,
+        FitScores {
+            fit: fit_score,
+            speed: speed_score,
+            quality: quality_score,
+            context: context_score,
+            total,
+        },
+    )
 }
 
 /// 若未显式选择卡，且同时存在独立显卡与核显，则自动过滤掉小显存核显。
@@ -389,6 +585,22 @@ pub fn plan_model_fit(
             ));
         }
 
+        let is_q4 = arch == "qwen4exp" || arch.contains("qwen4");
+        let is_m = input.n_expert.unwrap_or(0) > 0 || is_q4;
+        let model_gib_ll = input.file_size as f64 / GIB as f64;
+        let (est_tps, scores) = compute_scores_and_tps(
+            input,
+            &verdict,
+            "llama",
+            &eff_gpus,
+            ctx_target,
+            model_gib_ll,
+            is_q4,
+            is_m,
+            Some(n_gpu_layers),
+            input.n_layers,
+        );
+
         return FitPlan {
             verdict,
             verdict_label,
@@ -398,6 +610,8 @@ pub fn plan_model_fit(
             est_vram_bytes: est_vram,
             est_ram_bytes: est_ram,
             recommended_ctx: ctx_target,
+            est_tps,
+            scores,
             selected_gpu_indices: gpu_indices,
             notes,
             standard_preset: None,
@@ -669,15 +883,31 @@ pub fn plan_model_fit(
         None
     };
 
+    let rec_engine = if use_kvmem { "kvmem" } else { "standard" };
+    let (est_tps, scores) = compute_scores_and_tps(
+        input,
+        verdict,
+        rec_engine,
+        &eff_gpus,
+        rec_ctx,
+        active_no_ngram_gib,
+        is_qwen4_exp,
+        is_moe,
+        None,
+        input.n_layers,
+    );
+
     FitPlan {
         verdict: verdict.into(),
         verdict_label: verdict_label.into(),
-        recommended_engine: if use_kvmem { "kvmem" } else { "standard" }.into(),
+        recommended_engine: rec_engine.into(),
         recommended_llama_backend: None,
         reason,
         est_vram_bytes,
         est_ram_bytes,
         recommended_ctx: rec_ctx,
+        est_tps,
+        scores,
         selected_gpu_indices: gpu_indices,
         notes,
         standard_preset: Some(standard_preset),
@@ -739,6 +969,8 @@ mod tests {
         assert_eq!(plan.verdict, "tiered");
         let lp = plan.llama_patch.unwrap();
         assert!(lp.n_gpu_layers > 0 && lp.n_gpu_layers < 40);
+        assert!(plan.est_tps.unwrap() > 0.0);
+        assert!(plan.scores.total > 0 && plan.scores.total <= 100);
     }
 
     #[test]

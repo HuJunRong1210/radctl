@@ -435,6 +435,18 @@ fn open_external_url(url: String) -> Result<(), String> {
     updater::open_external_url(&url)
 }
 
+#[tauri::command]
+fn onboarding_check() -> updater::OnboardingCheck {
+    updater::check_onboarding()
+}
+
+#[tauri::command]
+fn onboarding_complete() -> Result<(), String> {
+    let mut s = models::load_settings();
+    s.onboarding_done = true;
+    models::save_settings(&s)
+}
+
 pub fn run() {
     let mgr = ServerManager::new(
         config::radiance_bin(),
@@ -509,7 +521,9 @@ pub fn run() {
             app_check_update,
             app_apply_update,
             engine_statuses,
-            open_external_url
+            open_external_url,
+            onboarding_check,
+            onboarding_complete
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

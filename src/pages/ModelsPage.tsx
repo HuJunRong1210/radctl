@@ -93,8 +93,11 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   // 精选目录
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [catFilter, setCatFilter] = useState<"all" | "rad" | "gguf">("all");
+  const [catUseCase, setCatUseCase] = useState<"all" | "code" | "reason" | "vision" | "light">("all");
+  const [catSort, setCatSort] = useState<"score" | "speed" | "size" | "ctx">("score");
   const [catSearch, setCatSearch] = useState("");
   const [catPlans, setCatPlans] = useState<Record<string, FitPlan>>({});
+  const [filePlans, setFilePlans] = useState<Record<string, FitPlan>>({});
 
   // HF 搜索与仓库文件展开
   const [hfQuery, setHfQuery] = useState("");
@@ -572,6 +575,37 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
     try {
       const files = await hfListFiles(repoId);
       setRepoFiles((prev) => ({ ...prev, [repoId]: files }));
+      // 为每个非 mmproj 模型文件并发计算本机 FitPlan 与预估 tok/s
+      const entries = await Promise.all(
+        files
+          .filter((f) => f.kind !== "mmproj" && f.size_bytes > 0)
+          .slice(0, 32)
+          .map(async (f) => {
+            try {
+              const p = await gpuPlanModel({
+                file_size: f.size_bytes,
+                format_kind: f.kind === "rad" ? "rad" : "gguf",
+                architecture: null,
+                n_layers: null,
+                n_ctx_train: null,
+                n_expert: null,
+                has_vision: false,
+                draft_arch: null,
+                preferred_engine: "auto",
+              });
+              return [f.path, p] as const;
+            } catch {
+              return null;
+            }
+          }),
+      );
+      setFilePlans((prev) => {
+        const next = { ...prev };
+        for (const e of entries) {
+          if (e) next[e[0]] = e[1];
+        }
+        return next;
+      });
     } catch (e) {
       setRepoFileError((prev) => ({ ...prev, [repoId]: String(e) }));
     } finally {
@@ -665,17 +699,31 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   const activeDownloads = downloads.filter((d) =>
     ["queued", "downloading", "verifying"].includes(d.status),
   );
-  const filteredCatalog = catalog.filter((c) => {
-    if (catFilter !== "all" && c.format_kind !== catFilter) return false;
-    const q = catSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      c.display_name.toLowerCase().includes(q) ||
-      c.repo_id.toLowerCase().includes(q) ||
-      c.description.toLowerCase().includes(q) ||
-      c.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  });
+  const filteredCatalog = catalog
+    .filter((c) => {
+      if (catFilter !== "all" && c.format_kind !== catFilter) return false;
+      const hay = `${c.category} ${c.tags.join(" ")} ${c.description}`.toLowerCase();
+      if (catUseCase === "code" && !(hay.includes("代码") || hay.includes("coder") || hay.includes("主力"))) return false;
+      if (catUseCase === "reason" && !(hay.includes("推理") || hay.includes("moe") || hay.includes("高质量"))) return false;
+      if (catUseCase === "vision" && !c.has_vision) return false;
+      if (catUseCase === "light" && c.approx_size_bytes > 10 * 1024 ** 3) return false;
+      const q = catSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        c.display_name.toLowerCase().includes(q) ||
+        c.repo_id.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        c.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    })
+    .sort((a, b) => {
+      const pa = catPlans[a.id];
+      const pb = catPlans[b.id];
+      if (catSort === "speed") return (pb?.est_tps ?? -1) - (pa?.est_tps ?? -1);
+      if (catSort === "size") return a.approx_size_bytes - b.approx_size_bytes;
+      if (catSort === "ctx") return b.n_ctx_train - a.n_ctx_train;
+      return (pb?.scores?.total ?? -1) - (pa?.scores?.total ?? -1);
+    });
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-auto p-4">
@@ -1271,7 +1319,40 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 </button>
               ))}
             </div>
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="flex flex-wrap rounded bg-ink-800 p-0.5 text-[11px]">
+              {(
+                [
+                  ["all", "全用途"],
+                  ["code", "代码"],
+                  ["reason", "推理"],
+                  ["vision", "多模态"],
+                  ["light", "轻量"],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  onClick={() => setCatUseCase(k)}
+                  className={`rounded px-2 py-0.5 ${
+                    catUseCase === k ? "bg-accent/25 text-accent" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <Select
+              size="xs"
+              value={catSort}
+              onChange={(v) => setCatSort(v as "score" | "speed" | "size" | "ctx")}
+              options={[
+                { value: "score", label: "按综合评分" },
+                { value: "speed", label: "按预估速度" },
+                { value: "size", label: "按体积升序" },
+                { value: "ctx", label: "按上下文" },
+              ]}
+              className="w-28"
+            />
+            <div className="relative flex-1 min-w-[180px]">
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 value={catSearch}
@@ -1328,6 +1409,31 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                     {c.draft_arch && <Tag label={c.draft_arch} ok />}
                   </div>
 
+                  {plan && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-ink-800/80 bg-[#070b12] px-2 py-1.5 text-[10px]">
+                      <span className="font-mono font-semibold text-slate-100">
+                        综合 {plan.scores.total}
+                      </span>
+                      {plan.est_tps != null && (
+                        <span className="font-mono text-ok">
+                          估算 ~{plan.est_tps.toFixed(0)} t/s
+                        </span>
+                      )}
+                      <span className="text-slate-400">
+                        适配 <b className="font-mono text-slate-200">{plan.scores.fit}</b>
+                      </span>
+                      <span className="text-slate-400">
+                        速度 <b className="font-mono text-slate-200">{plan.scores.speed}</b>
+                      </span>
+                      <span className="text-slate-400">
+                        质量 <b className="font-mono text-slate-200">{plan.scores.quality}</b>
+                      </span>
+                      <span className="text-slate-400">
+                        上下文 <b className="font-mono text-slate-200">{plan.scores.context}</b>
+                      </span>
+                    </div>
+                  )}
+
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {c.file_name && (
                       <button
@@ -1358,6 +1464,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                       loading={repoFilesLoading === c.repo_id}
                       error={repoFileError[c.repo_id]}
                       files={files}
+                      filePlans={filePlans}
                       onDownload={(f) =>
                         triggerDownload({
                           repoId: f.repo_id,
@@ -1472,6 +1579,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                         loading={repoFilesLoading === r.repo_id}
                         error={repoFileError[r.repo_id]}
                         files={repoFiles[r.repo_id]}
+                        filePlans={filePlans}
                         onDownload={(f) =>
                           triggerDownload({
                             repoId: f.repo_id,
@@ -1507,11 +1615,13 @@ function RepoFilesPanel({
   loading,
   error,
   files,
+  filePlans,
   onDownload,
 }: {
   loading: boolean;
   error?: string;
   files?: HfFileInfo[];
+  filePlans: Record<string, FitPlan>;
   onDownload: (f: HfFileInfo) => void;
 }) {
   if (loading) {
@@ -1523,40 +1633,69 @@ function RepoFilesPanel({
   if (!files || files.length === 0) {
     return <div className="mt-2.5 rounded bg-[#0a0e18] p-2 text-[11px] text-slate-500">该仓库中未发现 .rad 或 .gguf 文件。</div>;
   }
+  let bestPath: string | null = null;
+  let bestScore = -1;
+  for (const f of files) {
+    if (f.kind === "mmproj") continue;
+    const sc = filePlans[f.path]?.scores?.total ?? -1;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestPath = f.path;
+    }
+  }
   return (
     <div className="mt-2.5 max-h-60 space-y-1 overflow-auto rounded border border-ink-800 bg-[#0a0e18] p-2">
-      {files.map((f) => (
-        <div key={f.path} className="flex items-center gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-ink-900">
-          <span
-            className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] ${
-              f.kind === "rad"
-                ? "bg-accent/20 text-accent"
-                : f.kind === "mmproj"
-                  ? "bg-warn/20 text-warn"
-                  : "bg-ok/20 text-ok"
+      {files.map((f) => {
+        const fp = filePlans[f.path];
+        const isBest = bestPath === f.path && bestScore > 0;
+        return (
+          <div
+            key={f.path}
+            className={`flex items-center gap-2 rounded px-1.5 py-1 text-[11px] ${
+              isBest ? "bg-accent/10 ring-1 ring-accent/30" : "hover:bg-ink-900"
             }`}
           >
-            {f.kind.toUpperCase()}
-          </span>
-          <span className="min-w-0 flex-1 truncate font-mono text-slate-200" title={f.path}>
-            {f.file_name}
-          </span>
-          {f.quant && (
-            <span className="shrink-0 rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-              {f.quant}
+            <span
+              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] ${
+                f.kind === "rad"
+                  ? "bg-accent/20 text-accent"
+                  : f.kind === "mmproj"
+                    ? "bg-warn/20 text-warn"
+                    : "bg-ok/20 text-ok"
+              }`}
+            >
+              {f.kind.toUpperCase()}
             </span>
-          )}
-          <span className="shrink-0 font-mono text-[10px] text-slate-400">
-            {fmtBytes(f.size_bytes)}
-          </span>
-          <button
-            onClick={() => onDownload(f)}
-            className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/30"
-          >
-            <Download size={10} /> 下载
-          </button>
-        </div>
-      ))}
+            <span className="min-w-0 flex-1 truncate font-mono text-slate-200" title={f.path}>
+              {f.file_name}
+            </span>
+            {isBest && (
+              <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[9px] font-medium text-white">
+                本机推荐
+              </span>
+            )}
+            {fp && fp.est_tps != null && (
+              <span className="shrink-0 font-mono text-[10px] text-ok" title={`综合评分 ${fp.scores.total} · ${fp.verdict_label}`}>
+                ~{fp.est_tps.toFixed(0)} t/s
+              </span>
+            )}
+            {f.quant && (
+              <span className="shrink-0 rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
+                {f.quant}
+              </span>
+            )}
+            <span className="shrink-0 font-mono text-[10px] text-slate-400">
+              {fmtBytes(f.size_bytes)}
+            </span>
+            <button
+              onClick={() => onDownload(f)}
+              className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/30"
+            >
+              <Download size={10} /> 下载
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

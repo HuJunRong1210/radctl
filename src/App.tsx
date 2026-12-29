@@ -17,10 +17,12 @@ import {
   onHealth,
   onLoadProgress,
   onServerState,
+  onboardingCheck,
   runtimeDiagnostics,
   settingsLoad,
   type HealthPayload,
   type LoadProgress,
+  type OnboardingCheck,
   type ServerStatus,
   type UpdateCheckResult,
 } from "./lib/ipc";
@@ -32,6 +34,7 @@ import ConfigPage from "./pages/ConfigPage";
 import TunePage from "./pages/TunePage";
 import ConnectPage from "./pages/ConnectPage";
 import UpdateModal from "./components/UpdateModal";
+import OnboardingModal from "./components/OnboardingModal";
 
 export type PageId = "service" | "models" | "config" | "tune" | "connect";
 
@@ -66,10 +69,18 @@ export default function App() {
   }, []);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [showUpdate, setShowUpdate] = useState(false);
+  const [onboarding, setOnboarding] = useState<OnboardingCheck | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [version, setVersion] = useState("");
 
   useEffect(() => {
     appVersion().then(setVersion).catch(() => {});
+    onboardingCheck()
+      .then((res) => {
+        setOnboarding(res);
+        if (res.should_show) setShowOnboarding(true);
+      })
+      .catch(() => {});
     const timer = window.setTimeout(() => {
       appCheckUpdate()
         .then((r) => {
@@ -303,7 +314,18 @@ export default function App() {
         <UpdateModal
           initialUpdate={updateInfo}
           onUpdateResult={setUpdateInfo}
+          onOpenOnboarding={() => {
+            setShowUpdate(false);
+            setShowOnboarding(true);
+          }}
           onClose={() => setShowUpdate(false)}
+        />
+      )}
+
+      {showOnboarding && (
+        <OnboardingModal
+          initialData={onboarding}
+          onClose={() => setShowOnboarding(false)}
         />
       )}
     </div>

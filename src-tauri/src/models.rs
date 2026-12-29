@@ -232,6 +232,8 @@ pub struct RadctlSettings {
     pub llama: LlamaSettings,
     #[serde(default)]
     pub gpu_env: GpuRuntimeSettings,
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 impl Default for RadctlSettings {
@@ -253,8 +255,13 @@ impl Default for RadctlSettings {
             kvmem: KvmemSettings::default(),
             llama: LlamaSettings::default(),
             gpu_env: GpuRuntimeSettings::default(),
+            onboarding_done: false,
         }
     }
+}
+
+pub fn settings_exists() -> bool {
+    settings_path().exists()
 }
 
 #[derive(Serialize, Clone, Debug)]

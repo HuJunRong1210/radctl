@@ -48,6 +48,22 @@ pub struct EngineStatus {
     pub version: Option<String>,
     pub note: Option<String>,
     pub supported_archs: Vec<String>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct OnboardingCheck {
+    pub should_show: bool,
+    pub is_first_run: bool,
+    pub missing_all_engines: bool,
+    pub is_arch_linux: bool,
+    pub has_kfd_access: bool,
+    pub has_sha256: bool,
+    pub has_dialog: bool,
+    pub gpus: Vec<crate::models::GpuInfo>,
+    pub mem_total: u64,
+    pub mem_available: u64,
+    pub engines: Vec<EngineStatus>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -565,6 +581,7 @@ pub fn check_engine_statuses() -> Vec<EngineStatus> {
                 Some("未检测到 radiance".into())
             },
             supported_archs: rad_archs,
+            source_url: Some("https://codeberg.org/StillDeadcode/radiance".into()),
         },
         EngineStatus {
             key: "kvmem".into(),
@@ -582,6 +599,7 @@ pub fn check_engine_statuses() -> Vec<EngineStatus> {
                 Some("未构建：bash scripts/build-kvmem-radiance.sh".into())
             },
             supported_archs: kv_archs,
+            source_url: Some("https://github.com/kvmem/kvmem".into()),
         },
         EngineStatus {
             key: "llama".into(),
@@ -597,8 +615,33 @@ pub fn check_engine_statuses() -> Vec<EngineStatus> {
                 Some("未检测到 llama-server".into())
             },
             supported_archs: Vec::new(),
+            source_url: Some("https://github.com/ggml-org/llama.cpp".into()),
         },
     ]
+}
+
+pub fn check_onboarding() -> OnboardingCheck {
+    let is_first_run = !crate::models::settings_exists();
+    let settings = load_settings();
+    let engines = check_engine_statuses();
+    let missing_all_engines = engines.iter().all(|e| !e.installed);
+    let should_show = !settings.onboarding_done && (is_first_run || missing_all_engines);
+    let kfd_ok = Path::new("/dev/kfd").exists()
+        && std::fs::OpenOptions::new().read(true).open("/dev/kfd").is_ok();
+    let snap = crate::ops::system_snapshot();
+    OnboardingCheck {
+        should_show,
+        is_first_run,
+        missing_all_engines,
+        is_arch_linux: is_arch_linux(),
+        has_kfd_access: kfd_ok,
+        has_sha256: find_tool("sha256sum").is_some(),
+        has_dialog: find_tool("kdialog").is_some() || find_tool("zenity").is_some(),
+        gpus: crate::models::detect_gpus(),
+        mem_total: snap.mem_total,
+        mem_available: snap.mem_available,
+        engines,
+    }
 }
 
 pub fn open_external_url(url: &str) -> Result<(), String> {

@@ -224,6 +224,14 @@ export interface LlamaPlanPatch {
   ubatch_size: number;
 }
 
+export interface FitScores {
+  fit: number;
+  speed: number;
+  quality: number;
+  context: number;
+  total: number;
+}
+
 export interface FitPlan {
   verdict: string;
   verdict_label: string;
@@ -233,6 +241,8 @@ export interface FitPlan {
   est_vram_bytes: number;
   est_ram_bytes: number;
   recommended_ctx: number;
+  est_tps: number | null;
+  scores: FitScores;
   selected_gpu_indices: number[];
   notes: string[];
   standard_preset: ModelPreset | null;
@@ -590,6 +600,21 @@ export interface EngineStatus {
   version: string | null;
   note: string | null;
   supported_archs: string[];
+  source_url: string | null;
+}
+
+export interface OnboardingCheck {
+  should_show: boolean;
+  is_first_run: boolean;
+  missing_all_engines: boolean;
+  is_arch_linux: boolean;
+  has_kfd_access: boolean;
+  has_sha256: boolean;
+  has_dialog: boolean;
+  gpus: GpuInfo[];
+  mem_total: number;
+  mem_available: number;
+  engines: EngineStatus[];
 }
 
 export const appVersion = () => invoke<string>("app_version");
@@ -600,6 +625,9 @@ export const appApplyUpdate = (assetUrl: string, sha256Url: string | null) =>
 export const engineStatuses = () => invoke<EngineStatus[]>("engine_statuses");
 export const openExternalUrl = (url: string) =>
   invoke<void>("open_external_url", { url });
+export const onboardingCheck = () =>
+  invoke<OnboardingCheck>("onboarding_check");
+export const onboardingComplete = () => invoke<void>("onboarding_complete");
 
 export function onUpdateProgress(
   cb: (p: UpdateProgress) => void,
