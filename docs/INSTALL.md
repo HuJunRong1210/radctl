@@ -218,8 +218,9 @@ npm ci && npm run build
 # 若系统未装 npm，可直接调用本地二进制:
 # ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
 
-# 2. 运行 Rust 后端单元测试（19 项）
-(cd src-tauri && cargo test --lib)
+# 2. 运行前后端测试与 Clippy 检查（前端 vitest 19 项 + 后端 cargo test 51 项）
+./node_modules/.bin/vitest run
+(cd src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings)
 
 # 3. 打包 AppImage
 npm run tauri build
@@ -236,7 +237,7 @@ src-tauri/target/release/bundle/appimage/radctl_0.5.0_amd64.AppImage
 
 ## 八、启动服务并接入客户端
 
-### 9.1 在 `radctl` 中启动
+### 8.1 在 `radctl` 中启动
 
 1. 启动 `radctl`，在「**模型库**」页添加你的模型目录（如 `~/models`），确认 `RAD2` 头校验通过且无损坏警告。
 2. 切回「**服务**」页，检查启动前自检灯号（显存空闲 / 内存可用 / `.tune` 缓存）。
@@ -245,7 +246,7 @@ src-tauri/target/release/bundle/appimage/radctl_0.5.0_amd64.AppImage
    - **llama-server**：运行任意 `.gguf` 模型（Arch/CachyOS 可选装 `yay -S llama.cpp-vulkan` 或 `llama.cpp-rocm`）。
 4. 点击 **启动**，等待状态变为 `Running` 后，可点击 **Dashboard** 打开 `http://127.0.0.1:8000` 查看实时指标。
 
-### 9.2 命令行快速自检 API
+### 8.2 命令行快速自检 API
 
 ```bash
 # 查看已加载模型与 reasoning_efforts

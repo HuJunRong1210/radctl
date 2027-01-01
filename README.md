@@ -1,6 +1,6 @@
 # radctl
 
-**radiance / llama-server 本地推理服务器的 Linux 桌面控制台（v0.5.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供全系列 AMD 显卡识别、双引擎切换、类 Strata 模型库与四维评分选型（借鉴 `llmfit`）、自适应配参、运行时内存/显存检测清理、`rad-tune` 核函数调优、内置测速、在线更新、首次启动环境检测与 OpenCode 一键接入。
+**radiance / llama-server 本地推理服务器的 Linux 桌面控制台（v0.5.0）** —— 基于 Rust + [Tauri 2](https://tauri.app) + React + TypeScript 构建，提供全系列 AMD 显卡识别、双引擎切换、浅色/暗色双主题 UI、本地与 Hugging Face 模型库（含镜像加速与四维评分选型，借鉴 `llmfit`）、自适应配参、实时指标与内存/显存检测清理、`rad-tune` 核函数调优、内置测速、在线更新、首次启动环境检测与 OpenCode 一键接入。
 
 仓库同时附带在 **AMD Ryzen 7 9800X3D + RX 9070 XT（16 GiB VRAM + 15.25 GiB RAM）** 上实测调优的 **Qwen4-35B-A3B** 与 **Qwen3.8-27B** 配置模板及从零安装指南。
 
@@ -36,16 +36,16 @@
 1. **服务**
    - **双引擎互斥控制**：`标准 · Radiance`（RDNA4 `.rad` 极速）↔ `llama-server`（Vulkan / ROCm / CPU，支持全部 AMD 显卡与任意 `.gguf`）
    - **动态模型信息联动**：切换下拉模型或运行模式时，顶部摘要条实时预览（标 **`待切换`**）实际架构、量化、KV/State、上下文与分层参数，自动隐藏 `(none)` 等无效标签
+   - **双主题 UI 与实时指标大框**：支持**浅色 / 暗色双主题切换**（运行后带柔和渐变背景）、纯文字固定宽度侧栏；实时指标取自 `/stats` 与 `/metrics` 计数器差分，底部三卡全宽横向铺满
    - **轻量纯 CSS 动效**：页面/卡片/浮层/Toast 平滑过渡、状态呼吸灯与进度条微光（支持 `prefers-reduced-motion`）
    - **全系列 AMD 显卡识别与多卡环境变量**：通过 KFD Topology `location_id` / `drm_render_minor` 精准匹配 BDF，完整识别独立显卡与核显/APU（`VRAM + GTT` 统一内存）；支持按卡勾选、`HIP_VISIBLE_DEVICES`、`HSA_OVERRIDE_GFX_VERSION`（带推荐一键填入）、`VK_ICD_FILENAMES`、`ROCM_PATH`
-   - **硬件自适应配参（「智能适配硬件」）**：按本机显存、APU 统一内存、系统 RAM、ReBAR 与显卡代际动态计算 `llama-server` 与标准模式参数，告别写死的单卡预设
+   - **硬件自适应配参（「智能适配硬件」）**：按本机显存、APU 统一内存、系统 RAM、ReBAR 与显卡代际动态计算真实字节模型下的 `llama-server` 与标准模式参数（支持 KV 预算反推上下文与多卡 `tensor_split` 最大余数分配）
    - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
-2. **模型库（3 标签）**
-   - **本地模型**：统一扫描 `.rad` + `.gguf`（含分片 GGUF 聚合与 `mmproj` 自动关联），纯 Rust 解析 GGUF 文件头与 `RAD1/RAD2` 完整性校验；每张卡片实时显示**硬件匹配度评估**，支持一键 **「智能适配启动」**
-   - **精选目录**：内置 `.rad` 与 `.gguf` 热门模型（覆盖 6G–32G+ 与 APU），显示**四维评分（适配/速度/质量/上下文）与估算 `tok/s`**，支持用途筛选（代码/推理/多模态/轻量）与排序
-   - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，**自动高亮 `本机推荐` 量化档位**，支持粘贴 `owner/repo` 或直链与 `.part` 断点续传下载队列
+2. **模型库（2 标签）**
+   - **本地模型**：统一扫描 `.rad` + `.gguf`（含 `mtime` 扫描缓存、分片 GGUF 聚合与 `mmproj` 自动关联），纯 Rust 解析 GGUF 文件头与 `RAD1/RAD2` 完整性校验；每张卡片实时显示**硬件匹配度评估与四维评分**，支持一键 **「智能适配启动」**
+   - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，**自动高亮 `本机推荐` 量化档位**；内置 **HF 镜像加速**（`hf-mirror` 或自定义地址）、粘贴 `owner/repo` 或直链与 `.part` 断点续传（含 `Content-Range` 校验）下载队列
 3. **配置**
-   - 表单 / YAML 双模式，基于 [eemeli/yaml](https://github.com/eemeli/yaml) 保留注释、键序与未知键
+   - **左右分栏布局**：左侧表单 / YAML 双模式编辑器（基于 [eemeli/yaml](https://github.com/eemeli/yaml) 保留注释、键序与未知键，直接校验编辑器缓冲区），右侧独立滚动侧栏集中展示**校验结果、全局刷新间隔（`1/2/3/5/10` 秒，默认 `1` 秒）、GPU 与环境变量、备份列表**
    - GPU 显卡图形化勾选（展示 `gfx`、`arch_family`、APU/GTT 与 ReBAR 状态）
    - 支持 `tp` / `cards` / `tp-wire` / `placement` / `ngram-placement` / `host-pool-mib` / `expert-split` / `park` / `draft-window` / `draft-hybrid-match` / `mm-max-patches` 以及 `groups`（`together` / `exclusive`）
    - **安全保存管线**：先写临时文件 → `radiance --check` 校验 → 备份 `.bak-<ts>`（留 10 份）→ 原子 `rename` 替换
@@ -55,13 +55,13 @@
    - 实时 `/diagnostics` 显存预算拆解分段条（`llama-server` 下优雅回退至 `/health` + `/v1/models`）
    - 一键 `rad-tune` 核函数校准、内置快速测速与 `localStorage` A/B 对比历史表
 5. **接入**
-   - **OpenCode Desktop 一键同步**：适配全部 3 种引擎模式，自动从 `/v1/models`、`/diagnostics` 或 `llama-server` 参数读取上下文上限与能力，安全合并写入 `~/.config/opencode/opencode.json`
+   - **OpenCode Desktop 一键同步**：适配双引擎模式（`radiance` / `llama-server`），自动从 `/v1/models`、`/diagnostics` 或 `llama-server` 参数读取上下文上限与能力，安全合并写入 `~/.config/opencode/opencode.json`
    - 一键复制模板：Codex Desktop、OpenAI 兼容客户端、Anthropic `/v1/messages`、`curl`
 6. **在线更新、源地址与首次启动环境检测**
    - 侧栏底部版本号（动态读取 `app_version`）旁内置 **`检查更新`** 入口：启动静默检查 GitHub Releases、AppImage 流式下载 + `sha256sum` 校验 + 原子替换升级
    - 同弹窗实时检测 **`radiance` / `llama-server`** 状态与真实版本，提供各自**源仓库链接**及 `llmfit` 参考致谢；首次启动（或双引擎全缺失时）自动弹出本地依赖检测指引
 7. **系统托盘常驻 & 单实例**
-   - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance`、`radiance-kvmem-server` 与 `llama-server`
+   - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance` 与 `llama-server`
 
 ---
 
@@ -84,13 +84,13 @@
 环境依赖：Rust、`node`、`webkit2gtk-4.1`、`libayatana-appindicator`、`librsvg`、`openssl`、`pkgconf`，可选 `kdialog`/`zenity`（文件选择器）。
 
 ```bash
-# 前端构建与类型检查
-npm ci && npm run build
+# 前端测试（含 fast-check 属性测试）、类型检查与构建
+npm ci && npm run test && npm run build
 # 若系统未装 npm，可直接调用:
-# ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
+# ./node_modules/.bin/vitest run && ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
 
-# Rust 单元测试
-(cd src-tauri && cargo test --lib)
+# Rust 单元测试（含 proptest 属性测试）与 Clippy 检查
+(cd src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings)
 
 # 打包 AppImage
 ./node_modules/.bin/tauri build --config '{"build":{"beforeBuildCommand":""}}'
