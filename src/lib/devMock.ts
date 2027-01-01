@@ -210,7 +210,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     online: true,
     decode_tps: 318.4,
     prefill_tps: 920.2,
-    in_flight: 1,
+    in_flight: 2,
+    running: 1,
+    waiting: 1,
+    kv_util: 0.74,
+    kv_tokens_used: 194560,
+    kv_tokens_total: 262160,
+    prefix_hit_rate: 0.942,
+    draft_accept: 0.416,
     last_request_at: Date.now() / 1000,
     uptime_s: 3723,
   }),
@@ -393,6 +400,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   open_external_url: () => undefined,
   opencode_sync: () => "已同步 2 个客户端配置",
   process_stop_graceful: () => "已优雅退出",
+  logs_snapshot: () => [],
+  logs_clear: () => undefined,
 };
 
 export function installDevMock() {

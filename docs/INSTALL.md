@@ -218,7 +218,7 @@ npm ci && npm run build
 # 若系统未装 npm，可直接调用本地二进制:
 # ./node_modules/.bin/tsc && ./node_modules/.bin/vite build
 
-# 2. 运行前后端测试与 Clippy 检查（前端 vitest 19 项 + 后端 cargo test 51 项）
+# 2. 运行前后端测试与 Clippy 检查（前端 vitest 19 项 + 后端 cargo test 54 项）
 ./node_modules/.bin/vitest run
 (cd src-tauri && cargo test --lib && cargo clippy --all-targets -- -D warnings)
 

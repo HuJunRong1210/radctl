@@ -465,11 +465,20 @@ export interface LiveMetrics {
   decode_tps: number | null;
   prefill_tps: number | null;
   in_flight: number;
+  running: number | null;
+  waiting: number | null;
+  kv_util: number | null;
+  kv_tokens_used: number | null;
+  kv_tokens_total: number | null;
+  prefix_hit_rate: number | null;
+  draft_accept: number | null;
   last_request_at: number | null;
   uptime_s: number | null;
 }
 
 export const liveMetrics = () => invoke<LiveMetrics>("live_metrics");
+export const logsSnapshot = () => invoke<LogLine[]>("logs_snapshot");
+export const logsClear = () => invoke<void>("logs_clear");
 
 export const runtimeDiagnostics = () =>
   invoke<RuntimeDiagnostics>("runtime_diagnostics");

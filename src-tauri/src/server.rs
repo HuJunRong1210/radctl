@@ -3,6 +3,8 @@
 
 use crate::models::{load_settings, GpuRuntimeSettings, LlamaSettings};
 use crate::state::{HealthPayload, Phase, ServerStatus};
+use serde::Serialize;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +27,15 @@ pub struct MetricsSample {
     pub generation: f64,
 }
 
+const MAX_LOG_LINES: usize = 5000;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct LogEntry {
+    pub t: i64,
+    pub level: String,
+    pub text: String,
+}
+
 struct Inner {
     phase: Phase,
     pid: Option<u32>,
@@ -33,6 +44,7 @@ struct Inner {
     started_at: Option<f64>,
     last_health: Option<HealthPayload>,
     metrics_prev: Option<MetricsSample>,
+    log_buf: VecDeque<LogEntry>,
     host: String,
     port: u16,
     engine_mode: String,
@@ -451,6 +463,7 @@ impl ServerManager {
                 started_at: None,
                 last_health: None,
                 metrics_prev: None,
+                log_buf: VecDeque::new(),
                 host,
                 port,
                 engine_mode,
@@ -566,11 +579,38 @@ impl ServerManager {
         let _ = app.emit("server-state", st);
     }
 
+    pub fn logs_snapshot(&self) -> Vec<LogEntry> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .log_buf
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn logs_clear(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .log_buf
+            .clear();
+    }
+
     fn emit_log(&self, app: &AppHandle, level: &str, text: &str) {
-        let _ = app.emit(
-            "log-line",
-            serde_json::json!({ "t": now_ms(), "level": level, "text": text }),
-        );
+        let entry = LogEntry {
+            t: now_ms(),
+            level: level.to_string(),
+            text: text.to_string(),
+        };
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.log_buf.push_back(entry.clone());
+            while g.log_buf.len() > MAX_LOG_LINES {
+                g.log_buf.pop_front();
+            }
+        }
+        let _ = app.emit("log-line", entry);
     }
 
     fn emit_progress(&self, app: &AppHandle, payload: serde_json::Value) {
@@ -750,13 +790,15 @@ impl ServerManager {
         let throttle = Arc::new(AtomicI64::new(0));
         if let Some(s) = stdout {
             let a2 = app.clone();
+            let m2 = Arc::clone(self);
             let t2 = throttle.clone();
-            tauri::async_runtime::spawn(read_pipe(s, a2, t2));
+            tauri::async_runtime::spawn(read_pipe(s, a2, m2, t2));
         }
         if let Some(e) = stderr {
             let a2 = app.clone();
+            let m2 = Arc::clone(self);
             let t2 = throttle.clone();
-            tauri::async_runtime::spawn(read_pipe(e, a2, t2));
+            tauri::async_runtime::spawn(read_pipe(e, a2, m2, t2));
         }
 
         let a2 = app.clone();
@@ -824,28 +866,43 @@ impl ServerManager {
     }
 }
 
+/// 根据行首级别前缀（如 radiance 的 `I ` / `W ` / `E `）或关键字判定日志级别。
+pub fn classify_log_level(line: &str) -> &'static str {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("E ") || trimmed.starts_with("[ERROR]") || trimmed.starts_with("ERROR:") {
+        return "error";
+    }
+    if trimmed.starts_with("W ") || trimmed.starts_with("[WARN]") || trimmed.starts_with("WARN:") {
+        return "warn";
+    }
+    if trimmed.starts_with("I ") || trimmed.starts_with("D ") || trimmed.starts_with("[INFO]") {
+        return "info";
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("panic")
+        || lower.contains("fatal")
+        || lower.contains("error:")
+        || lower.contains("failed to")
+        || lower.starts_with("error ")
+    {
+        "error"
+    } else if lower.contains("warn:") || lower.contains("warning:") || lower.starts_with("warning ") {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
     r: R,
     app: AppHandle,
+    mgr: Arc<ServerManager>,
     throttle: Arc<AtomicI64>,
 ) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        let lower = line.to_lowercase();
-        let level = if lower.contains("error")
-            || lower.contains("panic")
-            || lower.contains("fatal")
-        {
-            "error"
-        } else if lower.contains("warn") {
-            "warn"
-        } else {
-            "info"
-        };
-        let _ = app.emit(
-            "log-line",
-            serde_json::json!({ "t": now_ms(), "level": level, "text": line }),
-        );
+        let level = classify_log_level(&line);
+        mgr.emit_log(&app, level, &line);
         maybe_emit_progress(&app, &line, &throttle);
     }
 }
@@ -1125,6 +1182,16 @@ mod tests {
         assert_eq!(p.kind, "read");
         assert!((p.frac.unwrap() - 8.3 / 41.5).abs() < 1e-6);
         assert_eq!(p.rate.as_deref(), Some("2.1 GB/s"));
+    }
+
+    #[test]
+    fn classify_log_level_prefers_radiance_prefix() {
+        assert_eq!(classify_log_level("I FINDINGS -- 0 warnings, 6 notes"), "info");
+        assert_eq!(classify_log_level("I req done finished_reason=\"error\""), "info");
+        assert_eq!(classify_log_level("W note swap-in-use: 1.0 GiB"), "warn");
+        assert_eq!(classify_log_level("E startup stopped: unsupported"), "error");
+        assert_eq!(classify_log_level("llama_model_load: error: bad file"), "error");
+        assert_eq!(classify_log_level("WARNING: fallback to CPU"), "warn");
     }
 
     #[test]

@@ -61,19 +61,66 @@ pub struct RuntimeDiagnostics {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct LiveMetrics {
     pub online: bool,
-    /// 当前窗口的解码速度（tok/s），由 /metrics 累计计数器差分得到；首轮采样无基线时为 None
+    /// 当前窗口的解码速度（tok/s），优先取 /stats 实时值；仅在缺失时回退 /metrics 差分
     pub decode_tps: Option<f64>,
     pub prefill_tps: Option<f64>,
     pub in_flight: u64,
+    pub running: Option<u64>,
+    pub waiting: Option<u64>,
+    /// KV 显存占用比（0.0–1.0）
+    pub kv_util: Option<f64>,
+    pub kv_tokens_used: Option<u64>,
+    pub kv_tokens_total: Option<u64>,
+    /// 前缀缓存命中率（0.0–1.0）
+    pub prefix_hit_rate: Option<f64>,
+    /// 投机解码草稿命中率（0.0–1.0）
+    pub draft_accept: Option<f64>,
     pub last_request_at: Option<f64>,
     /// 引擎自身上报的已运行秒数（/stats），优先于 started_at 兜底
     pub uptime_s: Option<f64>,
 }
 
-/// 实时指标：radiance 取 /stats（在飞任务 + uptime）与 /metrics（累计计数器差分算 tok/s），
+fn finite_non_neg(v: &serde_json::Value, key: &str) -> Option<f64> {
+    v.get(key)
+        .and_then(|x| x.as_f64())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn unit_ratio(v: &serde_json::Value, key: &str) -> Option<f64> {
+    finite_non_neg(v, key).map(|n| n.clamp(0.0, 1.0))
+}
+
+/// 解析 radiance `/stats` JSON 快照为 LiveMetrics。
+/// 注：radiance 2.14 的 /metrics 累计计数器只在请求结束时一次性累加，
+/// 推理进行中会冻结为 0、结束瞬间会因包含 prefix cache 命中而爆出假峰值，
+/// 因此优先采用 /stats 实时上报的 prefill_tps / decode_tps。
+pub(crate) fn parse_stats_metrics(v: &serde_json::Value) -> LiveMetrics {
+    let running = v.get("running").and_then(|x| x.as_u64());
+    let waiting = v.get("waiting").and_then(|x| x.as_u64());
+    let in_flight = v
+        .get("in_flight")
+        .and_then(|x| x.as_u64())
+        .unwrap_or_else(|| running.unwrap_or(0).saturating_add(waiting.unwrap_or(0)));
+    LiveMetrics {
+        online: true,
+        decode_tps: finite_non_neg(v, "decode_tps"),
+        prefill_tps: finite_non_neg(v, "prefill_tps"),
+        in_flight,
+        running,
+        waiting,
+        kv_util: unit_ratio(v, "kv_util"),
+        kv_tokens_used: v.get("kv_tokens_used").and_then(|x| x.as_u64()),
+        kv_tokens_total: v.get("kv_tokens_total").and_then(|x| x.as_u64()),
+        prefix_hit_rate: unit_ratio(v, "prefix_hit_rate"),
+        draft_accept: unit_ratio(v, "draft_accept"),
+        last_request_at: None,
+        uptime_s: finite_non_neg(v, "uptime_s"),
+    }
+}
+
+/// 实时指标：radiance 优先取 /stats（实时 tps、running/waiting、KV 占用、缓存/草稿命中率、uptime）；
+/// 仅当 /stats 缺失 tps 字段时才回退 /metrics 累计计数器差分。
 /// llama 取 /slots 的在飞任务数（llama 不暴露解码速度，tps 留空）。
-/// 注意：/history 在当前引擎版本（2.14.0）只有硬件时间序列与 live 快照，
-/// 没有请求记录数组，解码速度不能从它取。
 pub async fn fetch_live_metrics(mgr: &ServerManager) -> LiveMetrics {
     let base = base_url_from(mgr);
     let Ok(client) = reqwest::Client::builder()
@@ -83,38 +130,46 @@ pub async fn fetch_live_metrics(mgr: &ServerManager) -> LiveMetrics {
         return LiveMetrics::default();
     };
     let mut metrics = LiveMetrics::default();
-    // /stats：在线 + 在飞任务 + uptime（llama 无此端点，失败则继续试 /history、/slots）
+    // /stats：在线 + 实时 tps + 在飞/排队 + KV/命中率 + uptime（llama 无此端点）
     if let Ok(r) = client.get(format!("{base}/stats")).send().await {
         if r.status().is_success() {
             if let Ok(v) = r.json::<serde_json::Value>().await {
-                metrics.online = true;
-                metrics.in_flight = v.get("in_flight").and_then(|x| x.as_u64()).unwrap_or(0);
-                metrics.uptime_s = v.get("uptime_s").and_then(|x| x.as_f64());
+                metrics = parse_stats_metrics(&v);
             }
         }
     }
-    // /metrics：累计计数器差分得到当前窗口的解码 / 预填充速率（首轮只建基线）
-    if let Ok(r) = client.get(format!("{base}/metrics")).send().await {
-        if r.status().is_success() {
-            if let Ok(text) = r.text().await {
-                if let (Some(prompt), Some(generation)) = (
-                    parse_prometheus_counter(&text, "vllm:prompt_tokens_total"),
-                    parse_prometheus_counter(&text, "vllm:generation_tokens_total"),
-                ) {
-                    let now = now_ms() as f64 / 1000.0;
-                    if let Some(prev) = mgr.metrics_prev() {
-                        let dt = now - prev.at;
-                        if dt >= 0.5 && prompt >= prev.prompt && generation >= prev.generation {
-                            metrics.decode_tps = Some((generation - prev.generation) / dt);
-                            metrics.prefill_tps = Some((prompt - prev.prompt) / dt);
-                            metrics.online = true;
+    // 兜底：仅当 /stats 未提供 prefill_tps / decode_tps 时才用 /metrics 累计计数器差分
+    let need_tps_fallback = metrics.decode_tps.is_none() && metrics.prefill_tps.is_none();
+    if need_tps_fallback {
+        if let Ok(r) = client.get(format!("{base}/metrics")).send().await {
+            if r.status().is_success() {
+                if let Ok(text) = r.text().await {
+                    if let (Some(prompt), Some(generation)) = (
+                        parse_prometheus_counter(&text, "vllm:prompt_tokens_total"),
+                        parse_prometheus_counter(&text, "vllm:generation_tokens_total"),
+                    ) {
+                        let now = now_ms() as f64 / 1000.0;
+                        let mut update_prev = true;
+                        if let Some(prev) = mgr.metrics_prev() {
+                            let dt = now - prev.at;
+                            let monotonic = prompt >= prev.prompt && generation >= prev.generation;
+                            if monotonic && dt >= 0.5 {
+                                metrics.decode_tps = Some((generation - prev.generation) / dt);
+                                metrics.prefill_tps = Some((prompt - prev.prompt) / dt);
+                                metrics.online = true;
+                            } else if monotonic && dt >= 0.0 {
+                                // 窗口过短：保留旧基线，避免高频/并发轮询把差分窗口吞掉
+                                update_prev = false;
+                            }
+                        }
+                        if update_prev {
+                            mgr.set_metrics_prev(Some(crate::server::MetricsSample {
+                                at: now,
+                                prompt,
+                                generation,
+                            }));
                         }
                     }
-                    mgr.set_metrics_prev(Some(crate::server::MetricsSample {
-                        at: now,
-                        prompt,
-                        generation,
-                    }));
                 }
             }
         }
@@ -1300,6 +1355,53 @@ mod tests {
         assert!(sum.weights_bytes > 11_000_000_000);
         assert!(sum.kv_bytes > 1_200_000_000);
         assert_eq!(sum.segments.len(), 6);
+    }
+
+    #[test]
+    fn parse_stats_metrics_extracts_live_fields() {
+        let v = serde_json::json!({
+            "uptime_s": 2813,
+            "in_flight": 2,
+            "running": 1,
+            "waiting": 1,
+            "kv_util": 0.9903,
+            "kv_tokens_used": 259616,
+            "kv_tokens_total": 262160,
+            "prefix_hit_rate": 0.9556,
+            "draft_accept": 0.3917,
+            "prefill_tps": 1707.84,
+            "decode_tps": 0.0
+        });
+        let m = parse_stats_metrics(&v);
+        assert!(m.online);
+        assert_eq!(m.decode_tps, Some(0.0));
+        assert_eq!(m.prefill_tps, Some(1707.84));
+        assert_eq!(m.in_flight, 2);
+        assert_eq!(m.running, Some(1));
+        assert_eq!(m.waiting, Some(1));
+        assert_eq!(m.kv_tokens_used, Some(259616));
+        assert_eq!(m.kv_tokens_total, Some(262160));
+        assert!((m.kv_util.unwrap() - 0.9903).abs() < 1e-6);
+        assert!((m.prefix_hit_rate.unwrap() - 0.9556).abs() < 1e-6);
+        assert!((m.draft_accept.unwrap() - 0.3917).abs() < 1e-6);
+        assert_eq!(m.uptime_s, Some(2813.0));
+    }
+
+    #[test]
+    fn parse_stats_metrics_clamps_ratios_and_ignores_invalid() {
+        let v = serde_json::json!({
+            "running": 1,
+            "waiting": 2,
+            "kv_util": 1.5,
+            "prefix_hit_rate": -0.2,
+            "prefill_tps": -10.0,
+        });
+        let m = parse_stats_metrics(&v);
+        assert_eq!(m.in_flight, 3);
+        assert_eq!(m.kv_util, Some(1.0));
+        assert_eq!(m.prefix_hit_rate, None);
+        assert_eq!(m.prefill_tps, None);
+        assert_eq!(m.decode_tps, None);
     }
 
     #[test]

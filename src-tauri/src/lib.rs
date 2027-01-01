@@ -380,6 +380,16 @@ async fn live_metrics(state: tauri::State<'_, AppInner>) -> Result<ops::LiveMetr
 }
 
 #[tauri::command]
+fn logs_snapshot(state: tauri::State<'_, AppInner>) -> Vec<server::LogEntry> {
+    state.mgr.logs_snapshot()
+}
+
+#[tauri::command]
+fn logs_clear(state: tauri::State<'_, AppInner>) {
+    state.mgr.logs_clear();
+}
+
+#[tauri::command]
 fn tune_status() -> ops::TuneStatus {
     ops::tune_status()
 }
@@ -548,6 +558,8 @@ pub fn run() {
             env_check,
             runtime_diagnostics,
             live_metrics,
+            logs_snapshot,
+            logs_clear,
             tune_status,
             tune_run,
             bench_run,

@@ -23,6 +23,8 @@ import {
   engineSwitchMode,
   gpuList,
   liveMetrics,
+  logsClear,
+  logsSnapshot,
   gpuPlanModel,
   llamaAutoDetect,
   modelPickFile,
@@ -146,21 +148,43 @@ export default function ServicePage({
   }, []);
 
   useEffect(() => {
+    let alive = true;
     let un: (() => void) | undefined;
+    let cleared = false;
     onLogLine((l) => {
       pending.current.push(l);
     })
       .then((f) => {
-        un = f;
+        if (alive) un = f;
+        else f();
       })
       .catch(() => {});
-    return () => un?.();
+    logsSnapshot()
+      .then((snap) => {
+        if (!alive || cleared || snap.length === 0) return;
+        const seen = new Set(snap.map((x) => `${x.t}\0${x.text}`));
+        const extra = pending.current.filter((x) => !seen.has(`${x.t}\0${x.text}`));
+        pending.current = [];
+        setLines((prev) => {
+          const rest = prev.filter((x) => !seen.has(`${x.t}\0${x.text}`));
+          const merged = snap.concat(rest, extra);
+          return merged.length > MAX_LINES ? merged.slice(merged.length - MAX_LINES) : merged;
+        });
+      })
+      .catch(() => {
+        cleared = true;
+      });
+    return () => {
+      alive = false;
+      un?.();
+    };
   }, []);
 
   useEffect(() => {
+    if (!logOpen) return;
     const el = boxRef.current;
     if (el && stickBottom.current) el.scrollTop = el.scrollHeight;
-  }, [lines]);
+  }, [lines, logOpen]);
 
   const onScroll = () => {
     const el = boxRef.current;
@@ -509,10 +533,16 @@ export default function ServicePage({
       {/* 实时指标大框：全宽置顶，运行中用渐变、离线为纯色 */}
       {(() => {
         const running = ["starting", "loading", "running"].includes(phase);
-        const tiles = [
+        const fmtTokK = (n: number) =>
+          n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}K` : String(n);
+        const inFlightSub =
+          live?.running != null && live?.waiting != null
+            ? `${live.running} 运行 / ${live.waiting} 排队`
+            : null;
+        const tiles: { k: string; v: string; unit: string; sub?: string | null }[] = [
           { k: "解码速度", v: live?.decode_tps != null ? live.decode_tps.toFixed(1) : "—", unit: "tok/s" },
           { k: "预填充", v: live?.prefill_tps != null ? live.prefill_tps.toFixed(1) : "—", unit: "tok/s" },
-          { k: "在飞任务", v: live ? String(live.in_flight) : "—", unit: "" },
+          { k: "在飞任务", v: live ? String(live.in_flight) : "—", unit: "", sub: inFlightSub },
           {
             k: "已运行",
             v:
@@ -522,6 +552,15 @@ export default function ServicePage({
             unit: "",
           },
         ];
+        const hasExtraStats =
+          live?.kv_util != null ||
+          live?.prefix_hit_rate != null ||
+          live?.draft_accept != null;
+        const kvPct = live?.kv_util != null ? Math.min(100, Math.max(0, live.kv_util * 100)) : null;
+        const kvBarCls =
+          kvPct == null ? "bg-slate-600" : kvPct >= 92 ? "bg-err" : kvPct >= 75 ? "bg-warn" : "bg-ok";
+        const kvTextCls =
+          kvPct == null ? "text-slate-400" : kvPct >= 92 ? "text-err" : kvPct >= 75 ? "text-warn" : "text-ok";
         return (
           <section
             className="anim-card-in shrink-0 rounded-xl border border-ink-800 p-4"
@@ -537,7 +576,10 @@ export default function ServicePage({
                   key={t.k}
                   className="rounded-lg border border-ink-800 bg-surface-panel px-3.5 py-3"
                 >
-                  <div className="mb-1.5 text-[11px] text-slate-500">{t.k}</div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>{t.k}</span>
+                    {t.sub && <span className="truncate font-mono text-[10px] text-slate-400">{t.sub}</span>}
+                  </div>
                   <div className="font-mono text-2xl font-bold leading-tight text-slate-100">
                     {t.v}
                     {t.unit && (
@@ -547,6 +589,41 @@ export default function ServicePage({
                 </div>
               ))}
             </div>
+            {hasExtraStats && (
+              <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="rounded-lg border border-ink-800 bg-surface-panel px-3.5 py-2">
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>KV 占用</span>
+                    <span className={`font-mono font-semibold ${kvTextCls}`}>
+                      {kvPct != null ? `${kvPct.toFixed(1)}%` : "—"}
+                      {live?.kv_tokens_used != null && live?.kv_tokens_total != null && (
+                        <span className="ml-1.5 font-normal text-slate-500">
+                          {fmtTokK(live.kv_tokens_used)} / {fmtTokK(live.kv_tokens_total)}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${kvBarCls}`}
+                      style={{ width: `${kvPct ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between rounded-lg border border-ink-800 bg-surface-panel px-3.5 py-2 text-[11px]">
+                  <span className="text-slate-500">前缀命中率</span>
+                  <span className="font-mono text-sm font-semibold text-ok">
+                    {live?.prefix_hit_rate != null ? `${(live.prefix_hit_rate * 100).toFixed(1)}%` : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded-lg border border-ink-800 bg-surface-panel px-3.5 py-2 text-[11px]">
+                  <span className="text-slate-500">草稿命中率</span>
+                  <span className="font-mono text-sm font-semibold text-accent">
+                    {live?.draft_accept != null ? `${(live.draft_accept * 100).toFixed(1)}%` : "—"}
+                  </span>
+                </div>
+              </div>
+            )}
           </section>
         );
       })()}
@@ -1179,7 +1256,12 @@ export default function ServicePage({
       <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900">
         <div
           className="flex cursor-pointer items-center gap-2 px-3 py-2"
-          onClick={() => setLogOpen((v) => !v)}
+          onClick={() =>
+            setLogOpen((v) => {
+              if (!v) stickBottom.current = true;
+              return !v;
+            })
+          }
           title={logOpen ? "收起日志" : "展开日志"}
         >
           <Terminal size={14} className="text-slate-500" />
@@ -1189,19 +1271,25 @@ export default function ServicePage({
           <span className="ml-auto text-[11px] text-slate-500">{logOpen ? "收起" : "展开"}</span>
         </div>
         {logOpen && (
-        <div className="flex min-h-[200px] flex-1 flex-col border-t border-ink-800">
+        <div className="flex flex-col border-t border-ink-800">
           <div className="flex items-center justify-end border-b border-ink-800 px-3 py-1.5">
             <button
-              onClick={() => setLines([])}
+              onClick={() => {
+                pending.current = [];
+                setLines([]);
+                logsClear().catch(() => {});
+              }}
               className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-500 hover:bg-ink-800 hover:text-slate-300"
             >
               <Trash2 size={12} /> 清空
             </button>
           </div>
-          <div ref={boxRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface-panel p-3">
+          <div ref={boxRef} onScroll={onScroll} className="h-[300px] max-h-[45vh] overflow-auto bg-surface-panel p-3">
           {lines.length === 0 ? (
             <div className="text-xs text-slate-600">
-              暂无日志。启动服务后，{engineMode === "llama" ? "llama-server" : "radiance"} 的 stdout/stderr 会实时显示在这里。
+              {online
+                ? `当前运行中的 ${engineMode === "llama" ? "llama-server" : "radiance"} 不是由本 radctl 窗口启动的（无法接管旧的 stdout/stderr 管道）；如需查看实时日志，请点上方「重启」。`
+                : `暂无日志。启动服务后，${engineMode === "llama" ? "llama-server" : "radiance"} 的 stdout/stderr 会实时显示在这里。`}
             </div>
           ) : (
             lines.map((l, i) => (

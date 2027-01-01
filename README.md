@@ -36,11 +36,11 @@
 1. **服务**
    - **双引擎互斥控制**：`标准 · Radiance`（RDNA4 `.rad` 极速）↔ `llama-server`（Vulkan / ROCm / CPU，支持全部 AMD 显卡与任意 `.gguf`）
    - **动态模型信息联动**：切换下拉模型或运行模式时，顶部摘要条实时预览（标 **`待切换`**）实际架构、量化、KV/State、上下文与分层参数，自动隐藏 `(none)` 等无效标签
-   - **双主题 UI 与实时指标大框**：支持**浅色 / 暗色双主题切换**（运行后带柔和渐变背景）、纯文字固定宽度侧栏；实时指标取自 `/stats` 与 `/metrics` 计数器差分，底部三卡全宽横向铺满
+   - **双主题 UI 与实时指标大框**：支持**浅色 / 暗色双主题切换**（运行后带柔和渐变背景）、纯文字固定宽度侧栏；实时指标直读 `/stats`（含 **`解码速度` / `预填充` / `running & waiting` / `KV 占用` 色条 / `前缀命中率` / `草稿命中率`**，仅缺失时回退 `/metrics` 差分），底部三卡全宽横向铺满
    - **轻量纯 CSS 动效**：页面/卡片/浮层/Toast 平滑过渡、状态呼吸灯与进度条微光（支持 `prefers-reduced-motion`）
    - **全系列 AMD 显卡识别与多卡环境变量**：通过 KFD Topology `location_id` / `drm_render_minor` 精准匹配 BDF，完整识别独立显卡与核显/APU（`VRAM + GTT` 统一内存）；支持按卡勾选、`HIP_VISIBLE_DEVICES`、`HSA_OVERRIDE_GFX_VERSION`（带推荐一键填入）、`VK_ICD_FILENAMES`、`ROCM_PATH`
    - **硬件自适应配参（「智能适配硬件」）**：按本机显存、APU 统一内存、系统 RAM、ReBAR 与显卡代际动态计算真实字节模型下的 `llama-server` 与标准模式参数（支持 KV 预算反推上下文与多卡 `tensor_split` 最大余数分配）
-   - **实时加载进度 + 日志流**（500ms 批量渲染，上限 5000 行）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
+   - **实时加载进度 + 日志抽屉**：后端 `5000` 行环形缓冲（切页不丢）、`I / W / E` 前缀优先级别着色、固定高度滚动与展开自动滚底（500ms 批量渲染）+ 全部 GPU/RAM/CPU EPP 实时遥测 + `.rad`/`.gguf` 统一快捷切换
 2. **模型库（2 标签）**
    - **本地模型**：统一扫描 `.rad` + `.gguf`（含 `mtime` 扫描缓存、分片 GGUF 聚合与 `mmproj` 自动关联），纯 Rust 解析 GGUF 文件头与 `RAD1/RAD2` 完整性校验；每张卡片实时显示**硬件匹配度评估与四维评分**，支持一键 **「智能适配启动」**
    - **Hugging Face 搜索**：在线搜索任意仓库、查看所有 `.rad`/`.gguf`/`mmproj` 文件及精确字节大小，**自动高亮 `本机推荐` 量化档位**；内置 **HF 镜像加速**（`hf-mirror` 或自定义地址）、粘贴 `owner/repo` 或直链与 `.part` 断点续传（含 `Content-Range` 校验）下载队列
@@ -61,7 +61,7 @@
    - 侧栏底部版本号（动态读取 `app_version`）旁内置 **`检查更新`** 入口：启动静默检查 GitHub Releases、AppImage 流式下载 + `sha256sum` 校验 + 原子替换升级
    - 同弹窗实时检测 **`radiance` / `llama-server`** 状态与真实版本，提供各自**源仓库链接**及 `llmfit` 参考致谢；首次启动（或双引擎全缺失时）自动弹出本地依赖检测指引
 7. **系统托盘常驻 & 单实例**
-   - 托盘图标随状态变色，通过 `/proc/<pid>/exe` 精确匹配 `radiance` 与 `llama-server`
+   - 原生 **`linux-ksni`** KDE `StatusNotifierItem` 托盘（多尺寸任务栏图标、悬停提示、左键唤回），右键菜单随引擎动态显示 `radiance` / `llama-server` 与 `打开 Web UI`；通过 `/proc/<pid>/exe` 精确匹配进程
 
 ---
 
