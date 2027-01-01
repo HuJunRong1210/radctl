@@ -18,6 +18,7 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 /// 上一次更新过的阶段（idx），阶段没变就不重复 set_icon，减少 SNI D-Bus 抖动。
 static LAST_PHASE: AtomicU8 = AtomicU8::new(99);
 static LAST_ADDR: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+static LAST_ENGINE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
 
 // 状态图标（32x32 PNG，脚本生成：tools 见 make-tray-icons）
 const ICON_RUNNING: &[u8] = include_bytes!("../icons/tray/running.png");
@@ -69,15 +70,25 @@ pub fn phase_idx(phase: &str) -> u8 {
     }
 }
 
+/// 引擎模式 → 托盘显示名称（可单测）。
+pub fn engine_label(engine_mode: &str) -> &'static str {
+    if engine_mode == "llama" {
+        "llama-server"
+    } else {
+        "radiance"
+    }
+}
+
 /// 托盘提示 / 菜单状态行文案。
 pub fn status_text(status: &ServerStatus) -> String {
+    let eng = engine_label(status.engine_mode.as_str());
     match status.phase.as_str() {
-        "running" => format!("radiance: 运行中 ({})", status.address),
-        "starting" => "radiance: 启动中…".into(),
-        "loading" => "radiance: 加载模型中…".into(),
-        "stopping" => "radiance: 停止中…".into(),
-        "failed" => "radiance: 失败".into(),
-        _ => "radiance: 离线".into(),
+        "running" => format!("{eng}: 运行中 ({})", status.address),
+        "starting" => format!("{eng}: 启动中…"),
+        "loading" => format!("{eng}: 加载模型中…"),
+        "stopping" => format!("{eng}: 停止中…"),
+        "failed" => format!("{eng}: 失败"),
+        _ => format!("{eng}: 离线"),
     }
 }
 
@@ -86,6 +97,7 @@ pub struct MenuFlags {
     pub start: bool,
     pub stop: bool,
     pub restart: bool,
+    pub web_ui: bool,
 }
 
 /// 阶段 → 菜单启用矩阵。
@@ -95,17 +107,26 @@ pub fn menu_flags(phase: &str) -> MenuFlags {
             start: true,
             stop: false,
             restart: false,
+            web_ui: false,
         },
-        "starting" | "loading" | "running" => MenuFlags {
+        "running" => MenuFlags {
             start: false,
             stop: true,
             restart: true,
+            web_ui: true,
+        },
+        "starting" | "loading" => MenuFlags {
+            start: false,
+            stop: true,
+            restart: true,
+            web_ui: false,
         },
         // stopping
         _ => MenuFlags {
             start: false,
             stop: false,
             restart: false,
+            web_ui: false,
         },
     }
 }
@@ -133,17 +154,30 @@ pub fn update(app: &AppHandle, status: &ServerStatus) {
             false
         }
     };
-    if LAST_PHASE.load(Ordering::Relaxed) == idx && !addr_changed {
+    let eng_cell = LAST_ENGINE.get_or_init(|| std::sync::Mutex::new(String::new()));
+    let eng_changed = {
+        let mut g = eng_cell.lock().unwrap_or_else(|e| e.into_inner());
+        if *g != status.engine_mode {
+            *g = status.engine_mode.clone();
+            true
+        } else {
+            false
+        }
+    };
+    let phase_changed = LAST_PHASE.load(Ordering::Relaxed) != idx;
+    if !phase_changed && !addr_changed && !eng_changed {
         return;
     }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if let Some(img) = icon_image(status.phase.as_str()) {
-        let _ = tray.set_icon(Some(img));
+    if phase_changed {
+        if let Some(img) = icon_image(status.phase.as_str()) {
+            let _ = tray.set_icon(Some(img));
+        }
     }
     let _ = tray.set_tooltip(Some(status_text(status)));
-    // 重建整个菜单：状态行文案与启停启用矩阵随阶段变化
+    // 重建整个菜单：状态行文案、引擎名与启停启用矩阵随阶段变化
     if let Ok(menu) = build_menu(app, status) {
         let _ = tray.set_menu(Some(menu));
     }
@@ -155,16 +189,17 @@ fn build_menu(
     status: &ServerStatus,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let text = status_text(status);
+    let eng = engine_label(status.engine_mode.as_str());
     let flags = menu_flags(status.phase.as_str());
     MenuBuilder::new(manager)
         .item(&MenuItem::with_id(manager, "tray-status", text, false, None::<&str>)?)
         .item(&PredefinedMenuItem::separator(manager)?)
-        .item(&MenuItem::with_id(manager, "tray-start", "启动 radiance", flags.start, None::<&str>)?)
-        .item(&MenuItem::with_id(manager, "tray-stop", "停止 radiance", flags.stop, None::<&str>)?)
-        .item(&MenuItem::with_id(manager, "tray-restart", "重启 radiance", flags.restart, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-start", format!("启动 {eng}"), flags.start, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-stop", format!("停止 {eng}"), flags.stop, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-restart", format!("重启 {eng}"), flags.restart, None::<&str>)?)
         .item(&PredefinedMenuItem::separator(manager)?)
         .item(&MenuItem::with_id(manager, "tray-open-main", "打开主窗口", true, None::<&str>)?)
-        .item(&MenuItem::with_id(manager, "tray-open-dash", "打开官方 dashboard", true, None::<&str>)?)
+        .item(&MenuItem::with_id(manager, "tray-open-dash", "打开 Web UI", flags.web_ui, None::<&str>)?)
         .item(&PredefinedMenuItem::separator(manager)?)
         .item(&MenuItem::with_id(manager, "tray-quit-stop", "退出并停止服务", true, None::<&str>)?)
         .item(&MenuItem::with_id(manager, "tray-quit-keep", "退出（保留服务后台运行）", true, None::<&str>)?)
@@ -258,6 +293,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         .expect("embedded tray icon failed to decode");
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
+        .title("radctl")
         .tooltip(status_text(&status))
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -279,6 +315,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(on_menu_event)
         .build(app)?;
     LAST_PHASE.store(phase_idx(status.phase.as_str()), Ordering::Relaxed);
+    let _ = LAST_ADDR.set(std::sync::Mutex::new(status.address.clone()));
+    let _ = LAST_ENGINE.set(std::sync::Mutex::new(status.engine_mode.clone()));
     Ok(())
 }
 
@@ -312,15 +350,17 @@ mod tests {
     #[test]
     fn menu_flags_matrix() {
         let off = menu_flags("offline");
-        assert!(off.start && !off.stop && !off.restart);
+        assert!(off.start && !off.stop && !off.restart && !off.web_ui);
         let fail = menu_flags("failed");
-        assert!(fail.start && !fail.stop && !fail.restart);
-        for p in ["starting", "loading", "running"] {
+        assert!(fail.start && !fail.stop && !fail.restart && !fail.web_ui);
+        for p in ["starting", "loading"] {
             let f = menu_flags(p);
-            assert!(!f.start && f.stop && f.restart, "phase {p}");
+            assert!(!f.start && f.stop && f.restart && !f.web_ui, "phase {p}");
         }
+        let run = menu_flags("running");
+        assert!(!run.start && run.stop && run.restart && run.web_ui);
         let stop = menu_flags("stopping");
-        assert!(!stop.start && !stop.stop && !stop.restart);
+        assert!(!stop.start && !stop.stop && !stop.restart && !stop.web_ui);
     }
 
     #[test]
@@ -328,6 +368,10 @@ mod tests {
         assert!(status_text(&st("running")).contains("127.0.0.1:8000"));
         assert_eq!(status_text(&st("offline")), "radiance: 离线");
         assert_eq!(status_text(&st("failed")), "radiance: 失败");
+        let mut ll = st("running");
+        ll.engine_mode = "llama".into();
+        assert_eq!(engine_label("llama"), "llama-server");
+        assert_eq!(status_text(&ll), "llama-server: 运行中 (127.0.0.1:8000)");
     }
 
     #[test]

@@ -561,6 +561,11 @@ pub fn run() {
             onboarding_complete
         ])
         .setup(move |app| {
+            if let Some(w) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = w.set_icon(icon.clone());
+                }
+            }
             let handle = app.handle().clone();
             poller::start(handle, mgr);
             tray::init(app)?;
