@@ -1,7 +1,7 @@
 //! 轻量在线更新（GitHub Releases API + AppImage SHA-256 原子替换）与依赖引擎状态检测。
 
 use crate::config::radiance_bin;
-use crate::models::{discover_kvmem_build_dir, find_tool, load_settings};
+use crate::models::{find_tool, load_settings};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
@@ -112,7 +112,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-fn pick_appimage_assets<'a>(assets: &'a [GhAsset]) -> (Option<&'a GhAsset>, Option<&'a GhAsset>) {
+fn pick_appimage_assets(assets: &[GhAsset]) -> (Option<&GhAsset>, Option<&GhAsset>) {
     let app = assets
         .iter()
         .find(|a| a.name.ends_with("_amd64.AppImage"))
@@ -436,50 +436,6 @@ fn is_arch_linux() -> bool {
     })
 }
 
-pub fn parse_radiance_cmake_version(cmake_text: &str) -> Option<String> {
-    for line in cmake_text.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("project(radiance") {
-            let mut toks = rest.split_whitespace();
-            while let Some(tok) = toks.next() {
-                if tok.eq_ignore_ascii_case("VERSION") {
-                    if let Some(v) = toks.next() {
-                        let clean = v.trim_end_matches(')');
-                        if !clean.is_empty() {
-                            return Some(clean.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn read_kvmem_meta(kv_binary: &str) -> (Option<String>, Vec<String>) {
-    let Some(build_dir) = Path::new(kv_binary).parent().and_then(|p| p.parent()) else {
-        return (None, Vec::new());
-    };
-    let inputs_path = build_dir.join("kvmem-build-inputs.json");
-    let mut version = None;
-    let mut targets = Vec::new();
-    if let Ok(txt) = std::fs::read_to_string(&inputs_path) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-            if let Some(arr) = v.get("architectures").and_then(|x| x.as_array()) {
-                targets = arr
-                    .iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect();
-            }
-            if let Some(src) = v.get("source").and_then(|x| x.as_str()) {
-                if let Ok(cm) = std::fs::read_to_string(Path::new(src).join("CMakeLists.txt")) {
-                    version = parse_radiance_cmake_version(&cm);
-                }
-            }
-        }
-    }
-    (version, targets)
-}
 
 pub fn check_engine_statuses() -> Vec<EngineStatus> {
     let settings = load_settings();
@@ -513,45 +469,7 @@ pub fn check_engine_statuses() -> Vec<EngineStatus> {
     } else {
         None
     };
-    let rad_archs = crate::server::list_kvmem_arch_prefixes("/usr/share/radiance");
-
-    // 2) KVMem (radiance-kvmem-server)
-    let kv_path_str = if !settings.kvmem.binary.trim().is_empty()
-        && Path::new(&settings.kvmem.binary).exists()
-    {
-        Some(settings.kvmem.binary.clone())
-    } else {
-        let p = discover_kvmem_build_dir()
-            .join("bin")
-            .join("radiance-kvmem-server");
-        if p.exists() {
-            Some(p.display().to_string())
-        } else {
-            None
-        }
-    };
-    let kv_installed = kv_path_str.is_some();
-    let (kv_rad_ver, kv_targets) = kv_path_str
-        .as_deref()
-        .map(read_kvmem_meta)
-        .unwrap_or_default();
-    let kv_archs = crate::server::list_kvmem_arch_prefixes(&settings.kvmem.radiance_home);
-    let kv_ver_label = if kv_installed {
-        let mut parts = Vec::new();
-        if let Some(v) = kv_rad_ver {
-            parts.push(format!("radiance {v}"));
-        }
-        if !kv_targets.is_empty() {
-            parts.push(kv_targets.join("/"));
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(" · "))
-        }
-    } else {
-        None
-    };
+    let rad_archs = crate::server::list_arch_prefixes("/usr/share/radiance");
 
     // 3) llama-server (通用 GGUF 后端)
     let llama_path = if !settings.llama.binary.trim().is_empty()
@@ -582,24 +500,6 @@ pub fn check_engine_statuses() -> Vec<EngineStatus> {
             },
             supported_archs: rad_archs,
             source_url: Some("https://codeberg.org/StillDeadcode/radiance".into()),
-        },
-        EngineStatus {
-            key: "kvmem".into(),
-            label: "KVMem".into(),
-            installed: kv_installed,
-            path: kv_path_str,
-            version: kv_ver_label,
-            note: if kv_installed {
-                if !kv_archs.is_empty() {
-                    Some(format!("支持架构：{}", kv_archs.join(", ")))
-                } else {
-                    None
-                }
-            } else {
-                Some("未构建：bash scripts/build-kvmem-radiance.sh".into())
-            },
-            supported_archs: kv_archs,
-            source_url: Some("https://github.com/kvmem/kvmem".into()),
         },
         EngineStatus {
             key: "llama".into(),
@@ -699,10 +599,4 @@ mod tests {
         assert!(parse_sha256_text("not-a-hash").is_none());
     }
 
-    #[test]
-    fn parse_radiance_cmake_version_works() {
-        let cm = "cmake_minimum_required(VERSION 3.21)\nproject(radiance VERSION 2.2.0 LANGUAGES C CXX)\n";
-        assert_eq!(parse_radiance_cmake_version(cm).as_deref(), Some("2.2.0"));
-        assert!(parse_radiance_cmake_version("project(other VERSION 1.0.0)").is_none());
-    }
 }

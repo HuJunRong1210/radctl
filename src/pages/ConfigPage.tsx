@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Download, Save, History, AlertTriangle } from "lucide-react";
 import {
   configBackups,
-  configCheck,
+  configCheckText,
   configLoad,
   configRestore,
   configSave,
@@ -88,7 +88,17 @@ export default function ConfigPage() {
     setBusy("check");
     setMsg(null);
     try {
-      const r = await configCheck();
+      // 校验编辑器缓冲区（表单先转 YAML），而非磁盘上的旧文件
+      let text = yaml;
+      if (mode === "form" && form && origForm) {
+        const r = applyForm(baseYaml, origForm, form);
+        if (r.errors.length > 0 || !r.yaml) {
+          setMsg({ ok: false, text: "表单值有问题：" + r.errors.join("；") });
+          return;
+        }
+        text = r.yaml;
+      }
+      const r = await configCheckText(text);
       setCheck(r);
     } catch (e) {
       setMsg({ ok: false, text: String(e) });

@@ -60,84 +60,6 @@ pub struct GpuRuntimeSettings {
     pub rocm_path: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct KvmemSettings {
-    pub binary: String,
-    pub radiance_home: String,
-    pub rocm_path: String,
-    pub host: String,
-    pub port: u16,
-    pub model_name: String,
-    pub model_path: String,
-    pub max_model_len: u64,
-    pub budget_tokens: u64,
-    pub replay_tokens: u64,
-    pub max_batched_tokens: u64,
-    pub host_mib: u64,
-    pub gpu_headroom_mib: u64,
-    pub kv_cache_dtype: String,
-    pub state_cache_dtype: String,
-    pub drafter: String,
-    pub speculative_tokens: u64,
-    /// SSD 溢出默认关闭，由用户按需开启。
-    pub ssd_enabled: bool,
-    pub ssd_path: String,
-    pub ssd_mib: u64,
-}
-
-/// 自动发现任意已编译架构的 KVMem 构建目录（不写死 gfx120x）。
-pub fn discover_kvmem_build_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let base = PathBuf::from(&home).join("src/kvmem/build");
-    if let Ok(entries) = std::fs::read_dir(&base) {
-        let mut candidates: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("radiance-linux-"))
-                    .unwrap_or(false)
-                    && p.join("bin/radiance-kvmem-server").exists()
-            })
-            .collect();
-        candidates.sort();
-        if let Some(found) = candidates.into_iter().next() {
-            return found;
-        }
-    }
-    base.join("radiance-linux-gfx120x")
-}
-
-impl Default for KvmemSettings {
-    fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        let build = discover_kvmem_build_dir();
-        Self {
-            binary: build.join("bin/radiance-kvmem-server").display().to_string(),
-            radiance_home: build.join("radiance_home").display().to_string(),
-            rocm_path: std::env::var("ROCM_PATH").unwrap_or_else(|_| "/opt/rocm".into()),
-            host: "127.0.0.1".into(),
-            port: 8000,
-            model_name: "qwen38".into(),
-            model_path: String::new(),
-            max_model_len: 262144,
-            budget_tokens: 13312,
-            replay_tokens: 4096,
-            max_batched_tokens: 256,
-            host_mib: 3584,
-            gpu_headroom_mib: 96,
-            kv_cache_dtype: "bf16".into(),
-            state_cache_dtype: "f16".into(),
-            drafter: "dflash2".into(),
-            speculative_tokens: 7,
-            ssd_enabled: false,
-            ssd_path: format!("{home}/.local/share/kvmem-ssd"),
-            ssd_mib: 8192,
-        }
-    }
-}
-
 pub fn discover_llama_bin() -> String {
     if let Ok(b) = std::env::var("RADCTL_LLAMA_BIN") {
         if !b.trim().is_empty() {
@@ -227,13 +149,14 @@ pub struct RadctlSettings {
     #[serde(default = "default_engine_mode")]
     pub engine_mode: String,
     #[serde(default)]
-    pub kvmem: KvmemSettings,
-    #[serde(default)]
     pub llama: LlamaSettings,
     #[serde(default)]
     pub gpu_env: GpuRuntimeSettings,
     #[serde(default)]
     pub onboarding_done: bool,
+    /// Hugging Face 镜像源 base URL（空 = 官方 https://huggingface.co；环境变量 HF_ENDPOINT 优先）。
+    #[serde(default)]
+    pub hf_endpoint: String,
 }
 
 impl Default for RadctlSettings {
@@ -252,10 +175,10 @@ impl Default for RadctlSettings {
             scan_dirs: dirs,
             presets: BTreeMap::new(),
             engine_mode: default_engine_mode(),
-            kvmem: KvmemSettings::default(),
             llama: LlamaSettings::default(),
             gpu_env: GpuRuntimeSettings::default(),
             onboarding_done: false,
+            hf_endpoint: String::new(),
         }
     }
 }
@@ -329,10 +252,35 @@ pub fn settings_path() -> PathBuf {
 
 pub fn load_settings() -> RadctlSettings {
     let p = settings_path();
-    std::fs::read_to_string(&p)
+    let mut settings = std::fs::read_to_string(&p)
         .ok()
         .and_then(|s| serde_json::from_str::<RadctlSettings>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // 一次性迁移（双引擎后）：旧 engine_mode=kvmem 降为 standard；
+    // 旧 kvmem.rocm_path 在 gpu_env 未设置时迁入 gpu_env.rocm_path。
+    let mut migrated = false;
+    if settings.engine_mode == "kvmem" {
+        settings.engine_mode = default_engine_mode();
+        migrated = true;
+    }
+    if let Ok(text) = std::fs::read_to_string(&p) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            let legacy_rocm = v
+                .get("kvmem")
+                .and_then(|k| k.get("rocm_path"))
+                .and_then(|r| r.as_str())
+                .unwrap_or("")
+                .trim();
+            if settings.gpu_env.rocm_path.trim().is_empty() && !legacy_rocm.is_empty() {
+                settings.gpu_env.rocm_path = legacy_rocm.to_string();
+                migrated = true;
+            }
+        }
+    }
+    if migrated {
+        let _ = save_settings(&settings);
+    }
+    settings
 }
 
 pub fn save_settings(s: &RadctlSettings) -> Result<(), String> {
@@ -385,11 +333,10 @@ pub fn parse_rad_info_output(text: &str, info: &mut RadModelInfo) {
                 "image_token_id" => info.has_vision = true,
                 "draft.architectures" => info.draft_arch = Some(v.to_string()),
                 "draft.dflash_config.block_size" => info.draft_block_size = v.parse().ok(),
-                "text_config.mtp_num_hidden_layers" | "mtp_num_hidden_layers" => {
-                    if info.draft_arch.is_none() && v.parse::<u64>().unwrap_or(0) > 0 {
+                "text_config.mtp_num_hidden_layers" | "mtp_num_hidden_layers"
+                    if info.draft_arch.is_none() && v.parse::<u64>().unwrap_or(0) > 0 => {
                         info.draft_arch = Some(format!("MTP ({v})"));
                     }
-                }
                 _ => {}
             }
         }
@@ -438,8 +385,8 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, vtype: u32, depth: u8) -> bool {
     match vtype {
         0 | 1 | 7 => r.seek(SeekFrom::Current(1)).is_ok(),
         2 | 3 => r.seek(SeekFrom::Current(2)).is_ok(),
-        4 | 5 | 6 => r.seek(SeekFrom::Current(4)).is_ok(),
-        10 | 11 | 12 => r.seek(SeekFrom::Current(8)).is_ok(),
+        4..=6 => r.seek(SeekFrom::Current(4)).is_ok(),
+        10..=12 => r.seek(SeekFrom::Current(8)).is_ok(),
         8 => {
             let Some(len) = read_u64_le(r) else { return false };
             if len > 256 * 1024 * 1024 {
@@ -453,18 +400,15 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, vtype: u32, depth: u8) -> bool {
             let fixed = match elem_type {
                 0 | 1 | 7 => Some(1u64),
                 2 | 3 => Some(2u64),
-                4 | 5 | 6 => Some(4u64),
-                10 | 11 | 12 => Some(8u64),
+                4..=6 => Some(4u64),
+                10..=12 => Some(8u64),
                 _ => None,
             };
             if let Some(sz) = fixed {
                 let Some(total) = count.checked_mul(sz) else { return false };
                 return total <= 256 * 1024 * 1024 && r.seek(SeekFrom::Current(total as i64)).is_ok();
             }
-            if count > 4096 {
-                // 大字符串数组（如 tokenizer.ggml.tokens）不再逐条跳过，直接安全中止元数据扫描
-                return false;
-            }
+            // 大字符串数组（如 tokenizer.ggml.tokens）逐条按长度跳过，256 MiB 上限仍兜底
             for _ in 0..count {
                 if !skip_gguf_value(r, elem_type, depth + 1) {
                     return false;
@@ -553,15 +497,33 @@ pub fn parse_gguf_shard(name: &str) -> Option<(String, u32, u32)> {
     Some((prefix, cur, total))
 }
 
+/// 在同目录按文件名特征匹配 mmproj：以模型名与 mmproj 名共享的区分性词条
+/// （长度 >= 3 的字母数字片段，排除 mmproj/gguf/量化档位等通用词）计分，
+/// 唯一最高分才返回；无匹配或并列最高分时返回 None，避免误绑他人的视觉模型。
 fn find_sibling_mmproj(model_path: &Path) -> Option<String> {
     let dir = model_path.parent()?;
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut best: Option<PathBuf> = None;
+    let generic = [
+        "mmproj", "gguf", "f16", "f32", "bf16", "fp16", "fp32", "iq", "i2", "i3", "i4", "i6", "i8",
+        "q2", "q3", "q4", "q5", "q6", "q8", "k", "m", "g", "unsloth", "quantized", "vision",
+        "multimodal", "clip", "encoder", "mm",
+    ];
+    let tokens_of = |name: &str| -> std::collections::HashSet<String> {
+        name.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| t.len() >= 3 && !generic.contains(&t.to_ascii_lowercase().as_str()))
+            .map(|t| t.to_ascii_lowercase())
+            .collect()
+    };
     let model_stem = model_path
         .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .and_then(|x| x.to_str())
+        .unwrap_or("");
+    let model_tokens = tokens_of(model_stem);
+    if model_tokens.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, PathBuf)> = None;
+    let mut best_count = 0usize;
     for e in entries.flatten() {
         let p = e.path();
         if !p.is_file() {
@@ -575,14 +537,29 @@ fn find_sibling_mmproj(model_path: &Path) -> Option<String> {
         if !n.ends_with(".gguf") || !n.contains("mmproj") {
             continue;
         }
-        if model_stem.contains("qwen") && n.contains("qwen") {
-            return Some(p.display().to_string());
+        let score = tokens_of(&n).intersection(&model_tokens).count();
+        if score == 0 {
+            continue;
         }
-        if best.is_none() {
-            best = Some(p);
+        match &best {
+            Some((best_score, _)) if score > *best_score => {
+                best = Some((score, p));
+                best_count = 1;
+            }
+            Some((best_score, _)) if score == *best_score => {
+                best_count += 1;
+            }
+            _ => {
+                best = Some((score, p));
+                best_count = 1;
+            }
         }
     }
-    best.map(|p| p.display().to_string())
+    if best_count == 1 {
+        best.map(|(_, p)| p.display().to_string())
+    } else {
+        None
+    }
 }
 
 pub fn parse_gguf_metadata(path: &Path, info: &mut RadModelInfo) {
@@ -605,7 +582,7 @@ pub fn parse_gguf_metadata(path: &Path, info: &mut RadModelInfo) {
     let _tensor_count = read_u64_le(&mut r).unwrap_or(0);
     let kv_count = read_u64_le(&mut r).unwrap_or(0);
     info.format = Some(format!("GGUF v{version}"));
-    if version < 2 || version > 4 {
+    if !(2..=4).contains(&version) {
         info.parse_error = Some(format!("不支持的 GGUF 版本: v{version}"));
         return;
     }
@@ -629,18 +606,31 @@ pub fn parse_gguf_metadata(path: &Path, info: &mut RadModelInfo) {
                     }
                 }
             }
-            k if k.ends_with(".block_count") && (vtype == 4 || vtype == 5) => {
-                info.n_layers = read_u32_le(&mut r).map(|x| x as u64);
-            }
-            k if k.ends_with(".context_length") && (vtype == 4 || vtype == 5) => {
-                info.n_ctx_train = read_u32_le(&mut r).map(|x| x as u64);
-            }
-            k if k.ends_with(".expert_count") && (vtype == 4 || vtype == 5) => {
-                info.n_expert = read_u32_le(&mut r).map(|x| x as u64);
-            }
+            // 视觉塔键（clip.* / vision）先处理，避免其 block_count 等覆盖主干层数
             k if k.starts_with("clip.") || k.contains("vision") => {
                 info.has_vision = true;
                 if !skip_gguf_value(&mut r, vtype, 0) {
+                    break;
+                }
+            }
+            k if k.ends_with(".block_count") && (vtype == 4 || vtype == 5) => {
+                if info.n_layers.is_none() {
+                    info.n_layers = read_u32_le(&mut r).map(|x| x as u64);
+                } else if !skip_gguf_value(&mut r, vtype, 0) {
+                    break;
+                }
+            }
+            k if k.ends_with(".context_length") && (vtype == 4 || vtype == 5) => {
+                if info.n_ctx_train.is_none() {
+                    info.n_ctx_train = read_u32_le(&mut r).map(|x| x as u64);
+                } else if !skip_gguf_value(&mut r, vtype, 0) {
+                    break;
+                }
+            }
+            k if k.ends_with(".expert_count") && (vtype == 4 || vtype == 5) => {
+                if info.n_expert.is_none() {
+                    info.n_expert = read_u32_le(&mut r).map(|x| x as u64);
+                } else if !skip_gguf_value(&mut r, vtype, 0) {
                     break;
                 }
             }
@@ -694,7 +684,7 @@ fn recommend_engine_for_model(format_kind: &str, arch: Option<&str>, name: &str)
         }
     }
     if a.starts_with("qwen35") || n.contains("qwen3.8") || n.contains("qwen38") {
-        // standard 默认最快且保留视觉；kvmem 需用户主动切
+        // standard 默认最快且保留视觉
         return "standard".into();
     }
     "standard".into()
@@ -815,6 +805,39 @@ pub fn inspect_rad(path: &Path) -> RadModelInfo {
     info
 }
 
+/// 扫描结果缓存：以 (路径, 修改时间秒, 文件大小) 为键，未变时复用上次 inspect 结果。
+type ScanCacheMap = std::collections::HashMap<String, (u64, u64, RadModelInfo)>;
+static SCAN_CACHE: std::sync::LazyLock<std::sync::Mutex<ScanCacheMap>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(ScanCacheMap::new()));
+
+fn cached_inspect(path: &Path) -> RadModelInfo {
+    let Ok(md) = std::fs::metadata(path) else {
+        return inspect_rad(path);
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let size = md.len();
+    let key = path.display().to_string();
+    {
+        let cache = SCAN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((m, sz, info)) = cache.get(&key) {
+            if *m == mtime && *sz == size {
+                return info.clone();
+            }
+        }
+    }
+    let info = inspect_rad(path);
+    SCAN_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (mtime, size, info.clone()));
+    info
+}
+
 pub fn scan_models(dirs: &[String]) -> Vec<RadModelInfo> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -854,7 +877,7 @@ pub fn scan_models(dirs: &[String]) -> Vec<RadModelInfo> {
             }
             let key = ep.canonicalize().unwrap_or_else(|_| ep.clone());
             if seen.insert(key) {
-                out.push(inspect_rad(&ep));
+                out.push(cached_inspect(&ep));
             }
         }
     }

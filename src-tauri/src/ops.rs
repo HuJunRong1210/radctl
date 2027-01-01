@@ -73,6 +73,8 @@ pub struct BenchResult {
     pub draft_n_accepted: u64,
     pub total_ms: f64,
     pub preview: String,
+    /// 测速时生效的配置快照（引擎、后端、ctx、层数等），使 A/B 对比可归因
+    pub config_summary: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -450,7 +452,6 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
     } else {
         find_tool("llama-server")
     };
-    let kvmem_ok = Path::new(&settings.kvmem.binary).exists();
     let vk_icd_ok = Path::new("/usr/share/vulkan/icd.d").is_dir()
         && std::fs::read_dir("/usr/share/vulkan/icd.d")
             .map(|mut rd| rd.next().is_some())
@@ -490,13 +491,6 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
             ok: Path::new(bin).exists(),
             value: bin.to_string(),
             hint: if Path::new(bin).exists() { None } else { Some("RDNA4 显卡可安装 radiance-inference；其他 AMD 显卡可用 llama-server".into()) },
-        },
-        EnvCheckItem {
-            key: "kvmem".into(),
-            label: "KVMem 引擎".into(),
-            ok: kvmem_ok,
-            value: if kvmem_ok { settings.kvmem.binary.clone() } else { "未编译（可选）".into() },
-            hint: if kvmem_ok { None } else { Some("bash scripts/build-kvmem-radiance.sh".into()) },
         },
         EnvCheckItem {
             key: "llama-server".into(),
@@ -589,7 +583,7 @@ pub fn check_environment(bin: &str) -> Vec<EnvCheckItem> {
 }
 
 fn parse_size_bytes(s: &str) -> Option<u64> {
-    let mut parts = s.trim().split_whitespace();
+    let mut parts = s.split_whitespace();
     let num: f64 = parts.next()?.parse().ok()?;
     let unit = parts.next()?.to_ascii_uppercase();
     let mult = match unit.as_str() {
@@ -702,20 +696,7 @@ pub async fn fetch_runtime_diagnostics(mgr: &ServerManager) -> RuntimeDiagnostic
         .ok()
         .filter(|r| r.status().is_success());
     let Some(resp) = diag else {
-        let health_ok = client
-            .get(format!("{base}/health"))
-            .send()
-            .await
-            .ok()
-            .is_some_and(|r| r.status().is_success());
-        return RuntimeDiagnostics {
-            online: health_ok || !models_json.is_null(),
-            vram: None,
-            kv_value: None,
-            findings: serde_json::json!([]),
-            fleet: serde_json::Value::Null,
-            models: models_json,
-        };
+        return fetch_llama_diagnostics(&client, &base, models_json).await;
     };
     let djson: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     let fleet_json: serde_json::Value = match client.get(format!("{base}/admin/fleet")).send().await {
@@ -750,6 +731,78 @@ pub async fn fetch_runtime_diagnostics(mgr: &ServerManager) -> RuntimeDiagnostic
         kv_value,
         findings,
         fleet: fleet_json,
+        models: models_json,
+    }
+}
+
+/// llama-server 无 /diagnostics 时，用 /props 与 /slots 构造替代诊断：
+/// 取模型别名、每槽上下文容量与槽位数，合成显存摘要与一条信息型 finding。
+async fn fetch_llama_diagnostics(
+    client: &reqwest::Client,
+    base: &str,
+    models_json: serde_json::Value,
+) -> RuntimeDiagnostics {
+    let get_json = async |path: &str| -> serde_json::Value {
+        match client.get(format!("{base}{path}")).send().await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or(serde_json::Value::Null),
+            _ => serde_json::Value::Null,
+        }
+    };
+    let props = get_json("/props").await;
+    let slots = get_json("/slots").await;
+    let online = !models_json.is_null() || !props.is_null();
+    if !online {
+        return RuntimeDiagnostics {
+            online: false,
+            vram: None,
+            kv_value: None,
+            findings: serde_json::json!([]),
+            fleet: serde_json::Value::Null,
+            models: models_json,
+        };
+    }
+    let alias = props
+        .get("model_alias")
+        .or_else(|| props.get("model"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let total_slots = props.get("total_slots").and_then(|v| v.as_u64());
+    let first_slot = slots.as_array().and_then(|a| a.first().cloned());
+    let slot_ctx = first_slot.as_ref().and_then(|s| s.get("n_ctx")).and_then(|v| v.as_u64());
+    let props_ctx = props.get("n_ctx").and_then(|v| v.as_u64());
+    let n_ctx = slot_ctx.or(props_ctx);
+    let mut raw_lines = vec!["llama-server 诊断（/props + /slots 替代 /diagnostics）".to_string()];
+    if let Some(a) = &alias {
+        raw_lines.push(format!("模型: {a}"));
+    }
+    if let Some(c) = n_ctx {
+        raw_lines.push(format!("每槽上下文容量: {c} tokens"));
+    }
+    if let Some(t) = total_slots {
+        raw_lines.push(format!("槽位数: {t}"));
+    }
+    let raw_text = raw_lines.join("\n");
+    let vram = Some(VramBudgetSummary {
+        total_bytes: 0,
+        kv_tokens: n_ctx,
+        kv_bytes: 0,
+        weights_bytes: 0,
+        segments: vec![],
+        raw_text: raw_text.clone(),
+    });
+    RuntimeDiagnostics {
+        online: true,
+        vram,
+        kv_value: n_ctx.map(|c| format!("{c} tokens")),
+        findings: serde_json::json!([{
+            "id": "llama-server-diag",
+            "topic": "llama-server",
+            "severity": "info",
+            "what": "该引擎不暴露 /diagnostics，已用 /props 与 /slots 构造替代诊断",
+            "message": raw_text,
+            "suggestion": null,
+        }]),
+        fleet: serde_json::Value::Null,
         models: models_json,
     }
 }
@@ -895,6 +948,7 @@ pub async fn run_quick_bench(
     prompt: String,
     max_tokens: u64,
     temperature: f64,
+    config_summary: String,
 ) -> Result<BenchResult, String> {
     let base = base_url_from(mgr);
     let client = reqwest::Client::builder()
@@ -957,22 +1011,39 @@ pub async fn run_quick_bench(
             .or_else(|| usage.get("completion_tokens"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
-        ttft_ms: timings.get("ttft_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        prefill_tps: timings
-            .get("prompt_per_second")
+        ttft_ms: timings
+            .get("ttft_ms")
+            .or_else(|| timings.get("prompt_ms"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0),
+        prefill_tps: timings.get("prompt_per_second").and_then(|v| v.as_f64()).unwrap_or_else(|| {
+            let n = timings.get("prompt_n").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ms = timings.get("prompt_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if ms > 0.0 { n / (ms / 1000.0) } else { 0.0 }
+        }),
         decode_tps: timings
             .get("predicted_per_second")
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.0),
+            .unwrap_or_else(|| {
+                let n = timings.get("predicted_n").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let ms = timings.get("predicted_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if ms > 0.0 { n / (ms / 1000.0) } else { 0.0 }
+            }),
         draft_n: timings.get("draft_n").and_then(|v| v.as_u64()).unwrap_or(0),
         draft_n_accepted: timings
             .get("draft_n_accepted")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
-        total_ms: timings.get("total_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        total_ms: timings
+            .get("total_ms")
+            .and_then(|v| v.as_f64())
+            .unwrap_or_else(|| {
+                let p = timings.get("prompt_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let d = timings.get("predicted_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                p + d
+            }),
         preview,
+        config_summary,
     })
 }
 

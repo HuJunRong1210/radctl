@@ -111,6 +111,23 @@ pub async fn check(bin: &str, path: &Path) -> CheckResult {
     }
 }
 
+/// 校验编辑器缓冲区内容（写临时文件后 --check，校验完即清理，不动真身）。
+pub async fn check_text(bin: &str, path: &Path, yaml: &str) -> CheckResult {
+    let tmp = path.with_extension("yaml.check-tmp");
+    match std::fs::write(&tmp, yaml) {
+        Ok(()) => {
+            let res = check(bin, &tmp).await;
+            let _ = std::fs::remove_file(&tmp);
+            res
+        }
+        Err(e) => CheckResult {
+            ok: false,
+            exit_code: -1,
+            lines: vec![format!("写入校验临时文件失败: {e}")],
+        },
+    }
+}
+
 /// 保存流程：先 --check 新内容（写临时文件），通过才动真身。
 /// 备份 `.bak-<unix-ts>`，最多保留 10 份，然后原子替换。
 pub async fn save(bin: &str, path: &Path, yaml: &str) -> Result<ConfigLoad, String> {

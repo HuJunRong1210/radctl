@@ -1,4 +1,4 @@
-//! radctl — 全系列 AMD GPU 多引擎本地推理桌面控制台（radiance / KVMem / llama-server）。
+//! radctl — 全系列 AMD GPU 双引擎本地推理桌面控制台（radiance / llama-server）。
 
 use crate::config::{BackupInfo, CheckResult, ConfigLoad};
 use crate::server::ServerManager;
@@ -71,8 +71,23 @@ fn config_load(state: tauri::State<'_, AppInner>) -> Result<ConfigLoad, String> 
 async fn config_check(state: tauri::State<'_, AppInner>) -> Result<CheckResult, String> {
     Ok(
         config::check(
-            &state.mgr.binary_path(),
+            state.mgr.binary_path(),
             Path::new(state.mgr.config_path()),
+        )
+        .await,
+    )
+}
+
+#[tauri::command]
+async fn config_check_text(
+    state: tauri::State<'_, AppInner>,
+    yaml: String,
+) -> Result<CheckResult, String> {
+    Ok(
+        config::check_text(
+            state.mgr.binary_path(),
+            Path::new(state.mgr.config_path()),
+            &yaml,
         )
         .await,
     )
@@ -85,7 +100,7 @@ async fn config_save(
     yaml: String,
 ) -> Result<ConfigLoad, String> {
     let loaded = config::save(
-        &state.mgr.binary_path(),
+        state.mgr.binary_path(),
         Path::new(state.mgr.config_path()),
         &yaml,
     )
@@ -106,7 +121,7 @@ async fn config_restore(
     path: String,
 ) -> Result<ConfigLoad, String> {
     let loaded = config::restore(
-        &state.mgr.binary_path(),
+        state.mgr.binary_path(),
         Path::new(state.mgr.config_path()),
         &path,
     )
@@ -182,7 +197,6 @@ async fn engine_switch_mode(
     restart: bool,
 ) -> Result<ServerStatus, String> {
     let norm = match mode.as_str() {
-        "kvmem" => "kvmem",
         "llama" => "llama",
         _ => "standard",
     };
@@ -249,6 +263,26 @@ fn gpu_plan_model(input: planner::PlanInput) -> planner::FitPlan {
 }
 
 #[tauri::command]
+fn gpu_plan_batch(inputs: Vec<planner::PlanInput>) -> Vec<planner::FitPlan> {
+    // 一次探测 GPU / 设置 / 内存快照，批量算多模型，避免 N+1 次重复探测。
+    let gpus = models::detect_gpus();
+    let settings = models::load_settings();
+    let snap = ops::system_snapshot();
+    inputs
+        .iter()
+        .map(|input| {
+            planner::plan_model_fit(
+                input,
+                &gpus,
+                &settings.gpu_env.selected_gpus,
+                snap.mem_total,
+                snap.mem_available,
+            )
+        })
+        .collect()
+}
+
+#[tauri::command]
 fn llama_auto_detect() -> String {
     models::discover_llama_bin()
 }
@@ -280,6 +314,7 @@ async fn hf_list_files(repo_id: String) -> Result<Vec<catalog::HfFileInfo>, Stri
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn download_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppInner>,
@@ -345,7 +380,7 @@ async fn memory_flush_swap() -> Result<String, String> {
 
 #[tauri::command]
 fn env_check(state: tauri::State<'_, AppInner>) -> Vec<ops::EnvCheckItem> {
-    ops::check_environment(&state.mgr.binary_path())
+    ops::check_environment(state.mgr.binary_path())
 }
 
 #[tauri::command]
@@ -380,7 +415,17 @@ async fn bench_run(
     max_tokens: u64,
     temperature: f64,
 ) -> Result<ops::BenchResult, String> {
-    ops::run_quick_bench(&state.mgr, model_id, prompt, max_tokens, temperature).await
+    let settings = models::load_settings();
+    let summary = if settings.engine_mode == "llama" {
+        let l = &settings.llama;
+        format!(
+            "llama-server backend={} ctx={} ngl={} model={}",
+            l.backend, l.ctx_size, l.n_gpu_layers, l.model_path
+        )
+    } else {
+        format!("standard config={} engine_mode={}", state.mgr.config_path(), settings.engine_mode)
+    };
+    ops::run_quick_bench(&state.mgr, model_id, prompt, max_tokens, temperature, summary).await
 }
 
 #[tauri::command]
@@ -482,6 +527,7 @@ pub fn run() {
             health_last,
             config_load,
             config_check,
+            config_check_text,
             config_save,
             config_backups,
             config_restore,
@@ -497,6 +543,7 @@ pub fn run() {
             model_pick_dir,
             gpu_list,
             gpu_plan_model,
+            gpu_plan_batch,
             llama_auto_detect,
             catalog_list,
             disk_free_space,

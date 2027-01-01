@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 // ---------- 类型 ----------
 
-export type EngineMode = "standard" | "kvmem" | "llama";
+export type EngineMode = "standard" | "llama";
 
 export interface ServerStatus {
   phase: string; // offline | starting | loading | running | stopping | failed
@@ -84,29 +84,6 @@ export interface GpuRuntimeSettings {
   rocm_path: string;
 }
 
-export interface KvmemSettings {
-  binary: string;
-  radiance_home: string;
-  rocm_path: string;
-  host: string;
-  port: number;
-  model_name: string;
-  model_path: string;
-  max_model_len: number;
-  budget_tokens: number;
-  replay_tokens: number;
-  max_batched_tokens: number;
-  host_mib: number;
-  gpu_headroom_mib: number;
-  kv_cache_dtype: string;
-  state_cache_dtype: string;
-  drafter: string;
-  speculative_tokens: number;
-  ssd_enabled: boolean;
-  ssd_path: string;
-  ssd_mib: number;
-}
-
 export interface LlamaSettings {
   binary: string;
   backend: "auto" | "vulkan" | "rocm" | "cpu" | string;
@@ -134,9 +111,9 @@ export interface RadctlSettings {
   scan_dirs: string[];
   presets: Record<string, ModelPreset>;
   engine_mode: EngineMode;
-  kvmem: KvmemSettings;
   llama: LlamaSettings;
   gpu_env: GpuRuntimeSettings;
+  hf_endpoint?: string;
 }
 
 export interface RadModelInfo {
@@ -198,19 +175,6 @@ export interface PlanInput {
   preferred_engine?: string | null;
 }
 
-export interface KvmemPlanPatch {
-  max_model_len: number;
-  budget_tokens: number;
-  replay_tokens: number;
-  max_batched_tokens: number;
-  host_mib: number;
-  gpu_headroom_mib: number;
-  kv_cache_dtype: string;
-  state_cache_dtype: string;
-  drafter: string;
-  speculative_tokens: number;
-}
-
 export interface LlamaPlanPatch {
   backend: string;
   ctx_size: number;
@@ -246,7 +210,6 @@ export interface FitPlan {
   selected_gpu_indices: number[];
   notes: string[];
   standard_preset: ModelPreset | null;
-  kvmem_patch: KvmemPlanPatch | null;
   llama_patch: LlamaPlanPatch | null;
 }
 
@@ -418,6 +381,7 @@ export interface BenchResult {
   draft_n_accepted: number;
   total_ms: number;
   preview: string;
+  config_summary?: string;
 }
 
 // ---------- 服务 ----------
@@ -432,6 +396,10 @@ export const serverRestart = () => invoke<ServerStatus>("server_restart");
 
 export const configLoad = () => invoke<ConfigLoad>("config_load");
 export const configCheck = () => invoke<CheckResult>("config_check");
+
+/** 校验编辑器缓冲区内容（不保存、不动磁盘文件）。 */
+export const configCheckText = (yaml: string) =>
+  invoke<CheckResult>("config_check_text", { yaml });
 export const configSave = (yaml: string) => invoke<ConfigLoad>("config_save", { yaml });
 export const configBackups = () => invoke<BackupInfo[]>("config_backups");
 export const configRestore = (path: string) =>
@@ -461,6 +429,9 @@ export const modelPickDir = (initialDir?: string) =>
 export const gpuList = () => invoke<GpuInfo[]>("gpu_list");
 export const gpuPlanModel = (input: PlanInput) =>
   invoke<FitPlan>("gpu_plan_model", { input });
+
+export const gpuPlanBatch = (inputs: PlanInput[]) =>
+  invoke<FitPlan[]>("gpu_plan_batch", { inputs });
 export const llamaAutoDetect = () => invoke<string>("llama_auto_detect");
 
 // ---------- 模型目录、HF 搜索与下载 ----------

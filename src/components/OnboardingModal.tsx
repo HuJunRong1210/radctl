@@ -76,7 +76,6 @@ export default function OnboardingModal({
     }
     const rad = data.engines.find((e) => e.key === "radiance");
     const llama = data.engines.find((e) => e.key === "llama");
-    const kv = data.engines.find((e) => e.key === "kvmem");
     if (rad && !rad.installed && archOs) {
       tips.push({
         label: "安装 radiance（RDNA4 原生极速推理）",
@@ -87,12 +86,6 @@ export default function OnboardingModal({
       tips.push({
         label: "安装 llama-server（全 AMD 显卡 GGUF 通用后端）",
         cmd: "yay -S llama.cpp-vulkan",
-      });
-    }
-    if (kv && !kv.installed) {
-      tips.push({
-        label: "可选：构建隔离版 KVMem 引擎",
-        cmd: "bash scripts/build-kvmem-radiance.sh",
       });
     }
     if (!data.has_dialog && archOs) {
@@ -110,7 +103,7 @@ export default function OnboardingModal({
           <div className="flex items-center gap-2">
             <Sparkles size={15} className="text-accent" />
             <span className="text-sm font-semibold text-slate-100">
-              依赖环境检测
+              欢迎使用 radctl
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -125,9 +118,10 @@ export default function OnboardingModal({
             </button>
             <button
               type="button"
-              onClick={finish}
+              onClick={onClose}
               className="rounded p-1 text-slate-400 hover:bg-ink-800 hover:text-slate-200"
-              aria-label="关闭"
+              aria-label="关闭（不标记完成，下次仍会弹出）"
+              title="关闭（不标记完成）"
             >
               <X size={15} />
             </button>
@@ -135,6 +129,25 @@ export default function OnboardingModal({
         </div>
 
         <div className="space-y-3 overflow-y-auto p-4 text-xs">
+          {/* 三步上路 */}
+          <section className="rounded-lg border border-accent/30 bg-accent/5 p-3">
+            <div className="mb-2 font-semibold text-slate-200">快速上路 · 三步走</div>
+            <ol className="space-y-1.5 text-[11px] text-slate-300">
+              <li className="flex items-center gap-2">
+                <span className="rounded bg-accent/20 px-1.5 py-0.5 font-mono text-accent">1</span>
+                安装推理引擎：{data ? (data.engines.filter((e) => e.installed).length > 0 ? "已检测到引擎，可直接进入第 2 步。" : "下方未检测到引擎，请按「建议补齐的依赖」安装后再重新检测。") : "检测中…"}
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="rounded bg-accent/20 px-1.5 py-0.5 font-mono text-accent">2</span>
+                在「模型库」选择或下载模型（.rad 适合 RDNA4，.gguf 适合全 AMD 显卡）。
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="rounded bg-accent/20 px-1.5 py-0.5 font-mono text-accent">3</span>
+                回「服务」页点「启动」即可开始推理。
+              </li>
+            </ol>
+          </section>
+
           {/* 硬件摘要 */}
           <section className="rounded-lg border border-ink-800 bg-[#0b101b] p-3">
             <div className="mb-2 flex items-center gap-1.5 font-semibold text-slate-200">
@@ -210,6 +223,12 @@ export default function OnboardingModal({
               <div className="text-slate-500">正在检测…</div>
             )}
           </section>
+
+          {!archOs && data && data.engines.some((e) => !e.installed) && (
+            <section className="rounded-lg border border-ink-800 bg-[#0b101b] p-3 text-[11px] text-slate-400">
+              当前不是 Arch 系统：请点击上方引擎行右侧的「源仓库 ↗」下载预编译包，或按项目 README 源码构建后重新检测。
+            </section>
+          )}
 
           {/* 缺项安装指引 */}
           {tips.length > 0 && (

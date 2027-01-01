@@ -40,8 +40,6 @@ export function fmtEta(secs: number | null | undefined): string {
 
 export function engineLabel(mode: string | undefined): string {
   switch (mode) {
-    case "kvmem":
-      return "KVMem";
     case "llama":
       return "llama-server";
     default:
@@ -63,34 +61,6 @@ export function verdictBadgeCls(verdict: string): string {
     default:
       return "bg-err/15 text-err";
   }
-}
-
-/**
- * 判断模型是否受当前 KVMem 后端支持。
- * 优先依据后端从 `<radiance_home>/architectures/*.so` 动态读取的 supportedArchs，
- * 缺失时仅作保守兜底。
- */
-export function isKvmemModelSupported(
-  architecture: string | null | undefined,
-  nameOrPath?: string | null,
-  supportedArchs?: string[] | null,
-): boolean {
-  const lowerPath = (nameOrPath ?? "").toLowerCase();
-  if (lowerPath.endsWith(".gguf")) return false;
-  const arch = (architecture ?? "").trim().toLowerCase();
-  if (arch && supportedArchs && supportedArchs.length > 0) {
-    return supportedArchs.some((p) => {
-      const low = p.toLowerCase();
-      return arch === low || arch.startsWith(low);
-    });
-  }
-  if (arch) {
-    return arch.startsWith("qwen35") || arch.startsWith("qwen3_5") || arch.startsWith("qwen3.5");
-  }
-  if (supportedArchs && supportedArchs.length > 0) {
-    return supportedArchs.some((p) => lowerPath.includes(p.toLowerCase()));
-  }
-  return false;
 }
 
 /** 按模型训练上下文动态生成常用快捷档位（不超出模型上限）。 */
@@ -204,7 +174,7 @@ const FINDING_ZH: Array<[RegExp, string]> = [
   [/rebar|bar/i, "PCIe Resizable BAR 状态提示"],
   [/link-capped/i, "PCIe 链路速率受主板通道限制"],
   [/swap-in-use/i, "Swap 已被使用，缺页可能引起推理卡顿"],
-  [/prefix-cache-off/i, "前缀缓存已关闭（KVMem 模式下为正常默认）"],
+  [/prefix-cache-off/i, "前缀缓存已关闭（标准模式下为正常默认）"],
 ];
 
 export function translateFinding(f: DiagFinding): {

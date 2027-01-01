@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run test
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Clippy (deny warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+  version-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify version consistency (package.json / Cargo.toml / tauri.conf.json / README)
+        run: |
+          pkg=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          cargo_v=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')
+          tauri_v=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          echo "package.json=$pkg Cargo.toml=$cargo_v tauri.conf.json=$tauri_v"
+          [ "$pkg" = "$cargo_v" ] && [ "$pkg" = "$tauri_v" ] || { echo "版本三处不一致"; exit 1; }
+          grep -q "v$pkg" README.md || { echo "README 未标注 v$pkg"; exit 1; }

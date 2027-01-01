@@ -1,6 +1,6 @@
 //! 硬件自适应配参规划器（类 Strata）：
 //! 根据目标模型大小/架构/格式、本机 AMD GPU（VRAM/GTT/架构/多卡/ReBAR）与系统 RAM，
-//! 自动评估兼容性并生成可直接套用的 standard / kvmem / llama-server 推荐参数。
+//! 自动评估兼容性并生成可直接套用的 standard / llama-server 推荐参数。
 
 use crate::models::{GpuInfo, ModelPreset};
 use serde::{Deserialize, Serialize};
@@ -19,23 +19,9 @@ pub struct PlanInput {
     pub n_expert: Option<u64>,
     pub has_vision: bool,
     pub draft_arch: Option<String>,
-    /// "auto" | "standard" | "kvmem" | "llama"
+    /// "auto" | "standard" | "llama"
     #[serde(default)]
     pub preferred_engine: Option<String>,
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct KvmemPlanPatch {
-    pub max_model_len: u64,
-    pub budget_tokens: u64,
-    pub replay_tokens: u64,
-    pub max_batched_tokens: u64,
-    pub host_mib: u64,
-    pub gpu_headroom_mib: u64,
-    pub kv_cache_dtype: String,
-    pub state_cache_dtype: String,
-    pub drafter: String,
-    pub speculative_tokens: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -72,7 +58,7 @@ pub struct FitPlan {
     /// excellent | tiered | disk_tiered | multi_gpu | apu_unified | tight | incompatible
     pub verdict: String,
     pub verdict_label: String,
-    /// "standard" | "kvmem" | "llama"
+    /// "standard" | "llama"
     pub recommended_engine: String,
     pub recommended_llama_backend: Option<String>,
     pub reason: String,
@@ -85,7 +71,6 @@ pub struct FitPlan {
     pub selected_gpu_indices: Vec<u32>,
     pub notes: Vec<String>,
     pub standard_preset: Option<ModelPreset>,
-    pub kvmem_patch: Option<KvmemPlanPatch>,
     pub llama_patch: Option<LlamaPlanPatch>,
 }
 
@@ -133,6 +118,7 @@ fn estimate_gpu_bw_gbps(g: &GpuInfo) -> f64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_scores_and_tps(
     input: &PlanInput,
     verdict: &str,
@@ -165,10 +151,30 @@ fn compute_scores_and_tps(
         active_gib.max(1.0)
     };
 
+    // 多卡时不能线性求和：跨卡需经 PCIe 交换激活，按主卡全速、其余卡打折建模。
     let total_bw: f64 = if eff_gpus.is_empty() {
         48.0
+    } else if eff_gpus.len() == 1 {
+        estimate_gpu_bw_gbps(&eff_gpus[0])
     } else {
-        eff_gpus.iter().map(estimate_gpu_bw_gbps).sum::<f64>()
+        let mut bw = estimate_gpu_bw_gbps(&eff_gpus[0]);
+        for g in &eff_gpus[1..] {
+            // 有链路数据时按 PCIe 带宽折算（32 GB/s 约为全速），否则默认 0.55
+            // link_speed 为字符串（如 "8.0 GT/s"），取首个数值 × 链路宽度折算为 GB/s
+            let link_gbps: Option<f64> = g.link_speed.as_ref().and_then(|s| {
+                let num: String = s
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                num.parse::<f64>().ok().map(|v| v * g.link_width.unwrap_or(0) as f64)
+            });
+            let link_factor = match link_gbps {
+                Some(v) if v > 0.0 => (v / 32_000.0).clamp(0.4, 1.0),
+                _ => 0.55,
+            };
+            bw += estimate_gpu_bw_gbps(g) * link_factor;
+        }
+        bw
     };
 
     let has_draft = input.draft_arch.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
@@ -182,9 +188,6 @@ fn compute_scores_and_tps(
                 let base = if is_qwen4_exp { 0.72 } else { 0.62 };
                 if has_draft { base * 1.95 } else { base }
             }
-            "kvmem" => {
-                if has_draft { 0.85 } else { 0.42 }
-            }
             _ => 0.58, // llama-server
         };
         let offload_factor = match (n_gpu_layers, n_layers) {
@@ -193,7 +196,8 @@ fn compute_scores_and_tps(
                 ratio * ratio * 0.85 + 0.15
             }
             _ => match verdict {
-                "disk_tiered" => 0.86,
+                // NVMe 读 n-gram 表实测约 3–7 GB/s，相对 GPU 带宽远低于 0.86
+                "disk_tiered" => 0.45,
                 "tiered" => 0.58,
                 "tight" => 0.68,
                 _ => 1.0,
@@ -314,24 +318,39 @@ fn compute_tensor_split(gpus: &[GpuInfo], sys_mem_total: u64) -> String {
     if gpus.len() < 2 {
         return String::new();
     }
-    let weights: Vec<u64> = gpus
+    let weights: Vec<f64> = gpus
         .iter()
-        .map(|g| (effective_gpu_mem_bytes(g, sys_mem_total) / GIB).max(1))
+        .map(|g| (effective_gpu_mem_bytes(g, sys_mem_total) as f64).max(1.0))
         .collect();
-    let total: u64 = weights.iter().sum();
-    if total == 0 {
+    let total: f64 = weights.iter().sum();
+    if total <= 0.0 {
         return String::new();
     }
-    // 若所有卡显存几乎一致，留空由引擎均分
-    let first = weights[0];
-    if weights.iter().all(|w| *w == first) {
+    // 若所有卡显存几乎一致（差 <1%），留空由引擎均分
+    let max_w = weights.iter().fold(0.0_f64, |a, &w| a.max(w));
+    let min_w = weights.iter().fold(f64::INFINITY, |a, &w| a.min(w));
+    if max_w - min_w < max_w * 0.01 {
         return String::new();
     }
-    weights
+    // 最大余数法：先取整，再按小数余数从大到小补足，使百分比之和恒为 100
+    let mut shares: Vec<u64> = weights
         .iter()
-        .map(|w| format!("{}", ((*w as f64 / total as f64) * 100.0).round() as u64))
-        .collect::<Vec<_>>()
-        .join(",")
+        .map(|w| ((w / total) * 100.0).floor() as u64)
+        .collect();
+    let mut remainder: i64 = 100 - shares.iter().sum::<u64>() as i64;
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|&a, &b| {
+        let ra = (weights[a] / total) * 100.0 - shares[a] as f64;
+        let rb = (weights[b] / total) * 100.0 - shares[b] as f64;
+        rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut idx = 0;
+    while remainder > 0 && !order.is_empty() {
+        shares[order[idx % order.len()]] += 1;
+        remainder -= 1;
+        idx += 1;
+    }
+    shares.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn best_llama_backend(gpus: &[GpuInfo]) -> String {
@@ -352,9 +371,27 @@ fn best_llama_backend(gpus: &[GpuInfo]) -> String {
     }
 }
 
+/// 每 token 的 KV 占用字节数：2(K+V) × 层数 × 隐藏维(按典型 4096 估算) × 每元素字节数。
+/// 用于按真实 KV 预算反推上下文上限，避免固定档位推荐本身就 OOM。
+fn kv_bytes_per_token(n_layers: u64, kv_dtype: &str) -> u64 {
+    let bpe: u64 = match kv_dtype {
+        "f16" | "f32" => 2,
+        "q8_0" | "i8" | "q4_0" | "i4r" => 1, // 4-bit 打包后约 0.5 字节/元素，取 1 保守
+        _ => 2,
+    };
+    2 * n_layers.max(1) * 4096 * bpe
+}
+
+/// 在 KV 预算与训练上限内取最大档位上下文：先按预算算可容纳 token，再与 n_ctx_train 求 min。
+fn ctx_by_kv_budget(budget_bytes: u64, n_layers: u64, kv_dtype: &str, train_ctx: u64) -> u64 {
+    let per = kv_bytes_per_token(n_layers, kv_dtype).max(1);
+    let by_budget = budget_bytes / per;
+    round_ctx_down(by_budget.min(train_ctx.max(4096)))
+}
+
 fn round_ctx_down(tokens: u64) -> u64 {
-    const TIERS: [u64; 9] = [
-        4096, 8192, 16384, 32768, 65536, 98304, 131072, 204800, 262144,
+    const TIERS: [u64; 10] = [
+        4096, 8192, 16384, 32768, 65536, 71680, 98304, 131072, 204800, 262144,
     ];
     let mut best = 4096;
     for t in TIERS {
@@ -413,7 +450,6 @@ pub fn plan_model_fit(
 
     let arch = input.architecture.as_deref().unwrap_or("").to_ascii_lowercase();
     let is_qwen4_exp = arch == "qwen4exp" || arch.contains("qwen4");
-    let is_qwen35 = arch.starts_with("qwen35") || arch.starts_with("qwen3_5") || arch.starts_with("qwen3.5");
     let is_moe = input.n_expert.unwrap_or(0) > 0 || is_qwen4_exp;
 
     let mut notes = Vec::new();
@@ -444,18 +480,20 @@ pub fn plan_model_fit(
     let host_headroom_mib = calc_headroom_mib(mem_total);
     let gpu_headroom_mib = calc_gpu_headroom_mib(min_gpu_vram);
 
-    // GGUF 路径（通用全 AMD 显卡，走 llama-server）
-    if input.format_kind == "gguf" || pref == "llama" {
-        if input.format_kind == "rad" && pref == "llama" {
-            notes.push(".rad 容器仅受 radiance/KVMem 支持，不能直接由 llama-server 加载；请下载对应 GGUF 版本。".into());
-        }
-        let kv_reserve = if total_gpu_mem >= 24 * GIB {
-            4 * GIB
+    // GGUF 路径（通用全 AMD 显卡，走 llama-server）。
+    // .rad 容器只能走标准 radiance：即使偏好为 llama，也落到下面的 .rad 分支，
+    // 不再返回可套用的 llama patch，避免把 .rad 绑进 llama-server。
+    if input.format_kind == "gguf" {
+        // KV 类型先按显存规模定，再按真实 KV 字节预算反推上下文上限
+        let kv_type = if total_gpu_mem >= 24 * GIB {
+            "f16"
         } else if total_gpu_mem >= 12 * GIB {
-            2 * GIB
+            "q8_0"
         } else {
-            1 * GIB
+            "q4_0"
         };
+        let layers = input.n_layers.unwrap_or(32).max(1);
+        let kv_reserve = kv_bytes_per_token(layers, kv_type) * 16_384; // 至少预留 16K 上下文的 KV
         let avail_for_weights = total_gpu_mem.saturating_sub(kv_reserve + (gpu_headroom_mib * MIB));
         let model_sz = input.file_size;
         let max_train = input.n_ctx_train.unwrap_or(131072).max(4096);
@@ -474,19 +512,9 @@ pub fn plan_model_fit(
                     "未检测到 AMD GPU，将回退到 CPU 推理模式。".to_string(),
                 )
             } else if model_sz <= avail_for_weights {
-                let surplus = avail_for_weights.saturating_sub(model_sz);
-                let rec_ctx = round_ctx_down(
-                    if surplus >= 6 * GIB {
-                        131072
-                    } else if surplus >= 3 * GIB {
-                        65536
-                    } else if surplus >= 1 * GIB {
-                        32768
-                    } else {
-                        16384
-                    }
-                    .min(max_train),
-                );
+                // 剩余显存全部用作 KV 预算，按 dtype 字节数反推可容纳上下文
+                let kv_budget = avail_for_weights.saturating_sub(model_sz);
+                let rec_ctx = ctx_by_kv_budget(kv_budget, layers, kv_type, max_train);
                 let (v, lbl, r) = if any_apu {
                     (
                         "apu_unified",
@@ -523,8 +551,8 @@ pub fn plan_model_fit(
                 };
                 (
                     -1,
-                    model_sz.saturating_add(kv_reserve / 2),
-                    1 * GIB,
+                    model_sz.saturating_add(kv_bytes_per_token(layers, kv_type) * rec_ctx),
+                    GIB,
                     rec_ctx,
                     v.to_string(),
                     lbl.to_string(),
@@ -535,11 +563,12 @@ pub fn plan_model_fit(
                 let per_layer = (model_sz / layers).max(1);
                 let ngl = (avail_for_weights / per_layer).min(layers.saturating_sub(1)) as i32;
                 let spill = model_sz.saturating_sub((ngl as u64) * per_layer);
-                let ctx = round_ctx_down(if is_moe { 32768 } else { 16384 }.min(max_train));
+                let kv_budget = avail_for_weights.saturating_sub((ngl.max(0) as u64) * per_layer);
+                let ctx = ctx_by_kv_budget(kv_budget.max(256 * MIB), layers, kv_type, max_train);
                 (
                     ngl.max(1),
                     (ngl as u64) * per_layer + kv_reserve / 2,
-                    spill + 1 * GIB,
+                    spill + GIB,
                     ctx,
                     "tiered".to_string(),
                     "GPU + RAM 分层卸载".to_string(),
@@ -569,13 +598,6 @@ pub fn plan_model_fit(
                 )
             };
 
-        let kv_type = if total_gpu_mem >= 24 * GIB {
-            "f16"
-        } else if total_gpu_mem >= 12 * GIB {
-            "q8_0"
-        } else {
-            "q4_0"
-        };
         let tensor_split = compute_tensor_split(&eff_gpus, mem_total);
 
         if llama_backend == "vulkan" && !eff_gpus.is_empty() {
@@ -615,7 +637,6 @@ pub fn plan_model_fit(
             selected_gpu_indices: gpu_indices,
             notes,
             standard_preset: None,
-            kvmem_patch: None,
             llama_patch: Some(LlamaPlanPatch {
                 backend: llama_backend,
                 ctx_size: ctx_target,
@@ -631,25 +652,24 @@ pub fn plan_model_fit(
         };
     }
 
-    // ---------- .rad 路径（radiance / KVMem） ----------
+    // ---------- .rad 路径（radiance） ----------
+    if pref == "llama" {
+        notes.push(".rad 容器仅受 radiance 支持，不能直接由 llama-server 加载；已按标准模式规划，请下载对应 GGUF 版本改用 llama-server。".into());
+    }
     if !eff_gpus.is_empty() && !all_rdna4 {
         notes.push(
             "检测到非 RDNA4 AMD 显卡：radiance 主力针对 gfx1200/gfx1201 优化。若启动报错或缺少核函数，建议在「模型库」选择对应的 .gguf 模型改用 llama-server（Vulkan/ROCm）。".into(),
         );
     }
 
-    let want_kvmem = pref == "kvmem";
-    if want_kvmem && !is_qwen35 {
-        notes.push("当前 KVMem 插件不支持该模型架构，已回退到 standard 模式。".into());
-    }
-
-    let use_kvmem = want_kvmem && is_qwen35;
     let total_vram_gib = total_gpu_mem as f64 / GIB as f64;
     let mem_total_gib = mem_total as f64 / GIB as f64;
 
     // Qwen4-35B-A3B 类似大 MoE（含 ~19 GiB PLE n-gram 表）
     let model_gib = input.file_size as f64 / GIB as f64;
-    let has_large_ngram = is_qwen4_exp || (is_moe && model_gib >= 28.0 && model_gib <= 60.0);
+    // 大 MoE（专家数 >= 64 且体积 >= 28 GiB）才按含 PLE n-gram 表处理；无上限，避免 64 GiB 旗舰漏判
+    let has_large_ngram =
+        is_qwen4_exp || (is_moe && model_gib >= 28.0 && input.n_expert.unwrap_or(0) >= 64);
     let active_no_ngram_gib = if has_large_ngram {
         (model_gib - 19.0).max(10.0)
     } else {
@@ -693,7 +713,8 @@ pub fn plan_model_fit(
                 65536
             } else {
                 32768
-            };
+            }
+            .min(input.n_ctx_train.unwrap_or(262_144));
             let (v, lbl) = if is_multi && total_vram_gib >= active_no_ngram_gib + 4.0 {
                 ("multi_gpu", "多卡并行 + 分层")
             } else if ngram_disk {
@@ -715,7 +736,7 @@ pub fn plan_model_fit(
                 host_pool,
                 0,
                 total_gpu_mem.saturating_sub(gpu_headroom_mib * MIB),
-                ((host_pool + 2048) as u64) * MIB,
+                (host_pool + 2048) * MIB,
             )
         } else if active_no_ngram_gib + 2.0 <= total_vram_gib {
             let surplus = total_vram_gib - active_no_ngram_gib;
@@ -729,7 +750,7 @@ pub fn plan_model_fit(
                 32768
             }
             .min(input.n_ctx_train.unwrap_or(262144));
-            let prefix_mib = if !use_kvmem && mem_total_gib >= 15.0 && surplus >= 2.0 {
+            let prefix_mib = if mem_total_gib >= 15.0 && surplus >= 2.0 {
                 2048
             } else {
                 0
@@ -768,7 +789,9 @@ pub fn plan_model_fit(
                     "显存 ({total_vram_gib:.1} GiB) 不足以全量装入 {model_gib:.1} GiB，自动启用 {} + {host_pool} MiB RAM 池。",
                     if is_moe { "expert_tiered" } else { "layer_offload" }
                 ),
-                round_ctx_down(if total_vram_gib >= 12.0 { 65536 } else { 32768 }),
+                round_ctx_down(
+                    (if total_vram_gib >= 12.0 { 65536 } else { 32768 }).min(input.n_ctx_train.unwrap_or(262_144)),
+                ),
                 "i4r",
                 if is_qwen4_exp { "f32" } else { "f16" },
                 if is_moe { "expert_tiered" } else { "layer_offload" },
@@ -801,10 +824,6 @@ pub fn plan_model_fit(
     if is_qwen4_exp {
         notes.push("qwen4exp 架构需要 state-cache-dtype: f32（fp8 插件不支持 f16 recurrent state）。".into());
     }
-    if use_kvmem {
-        notes.push("KVMem 模式 KV 精度固定为 bf16。".into());
-    }
-
     let tp = if is_multi { eff_gpus.len() as u64 } else { 1 };
     let cards_opt = if !selected_indices.is_empty() || is_multi {
         Some(gpu_indices.clone())
@@ -840,50 +859,11 @@ pub fn plan_model_fit(
         host_pool_mib: if host_pool_mib > 0 { Some(host_pool_mib) } else { None },
         host_headroom_mib: Some(host_headroom_mib),
         gpu_headroom_mib: Some(gpu_headroom_mib),
-        preferred_engine: Some(if use_kvmem { "kvmem" } else { "standard" }.into()),
+        preferred_engine: Some("standard".into()),
         n_gpu_layers: None,
     };
 
-    // 同时计算适合当前硬件的 KVMem 推荐补丁（针对 Qwen3.5/3.8）
-    let kvmem_patch = if is_qwen35 {
-        let kv_host_mib = if mem_total_gib >= 64.0 {
-            16384
-        } else if mem_total_gib >= 32.0 {
-            8192
-        } else if mem_total_gib >= 16.0 {
-            3584
-        } else {
-            2048
-        };
-        let kv_budget = if total_vram_gib >= 32.0 {
-            32768
-        } else if total_vram_gib >= 24.0 {
-            24576
-        } else if total_vram_gib >= 16.0 {
-            13312
-        } else if total_vram_gib >= 12.0 {
-            6144
-        } else {
-            4096
-        };
-        let kv_replay = (kv_budget / 3).max(2048).min(8192);
-        Some(KvmemPlanPatch {
-            max_model_len: 262144,
-            budget_tokens: kv_budget,
-            replay_tokens: kv_replay,
-            max_batched_tokens: if total_vram_gib >= 24.0 { 512 } else { 256 },
-            host_mib: kv_host_mib,
-            gpu_headroom_mib,
-            kv_cache_dtype: "bf16".into(),
-            state_cache_dtype: if total_vram_gib >= 20.0 { "f32" } else { "f16" }.into(),
-            drafter: "dflash2".into(),
-            speculative_tokens: 7,
-        })
-    } else {
-        None
-    };
-
-    let rec_engine = if use_kvmem { "kvmem" } else { "standard" };
+    let rec_engine = "standard";
     let (est_tps, scores) = compute_scores_and_tps(
         input,
         verdict,
@@ -911,7 +891,6 @@ pub fn plan_model_fit(
         selected_gpu_indices: gpu_indices,
         notes,
         standard_preset: Some(standard_preset),
-        kvmem_patch,
         llama_patch: None,
     }
 }
@@ -1018,6 +997,37 @@ mod tests {
         assert_eq!(plan.verdict, "multi_gpu");
         let lp = plan.llama_patch.unwrap();
         assert_eq!(lp.tensor_split, "40,60");
+    }
+
+    #[test]
+    fn kv_budget_caps_ctx_below_train_limit() {
+        // 16 GiB 单卡 + 10 GiB 模型：剩余显存不足以撑 f16/q8 的 131072 上下文，须被 KV 预算压住
+        let gpu = mk_gpu(0, "gfx1201", 16.0, 8.0, false);
+        let inp = PlanInput {
+            file_size: 10 * GIB,
+            format_kind: "gguf".into(),
+            architecture: Some("qwen3".into()),
+            n_layers: Some(40),
+            n_ctx_train: Some(131072),
+            n_expert: Some(0),
+            has_vision: false,
+            draft_arch: None,
+            preferred_engine: Some("auto".into()),
+        };
+        let plan = plan_model_fit(&inp, &[gpu], &[], 32 * GIB, 26 * GIB);
+        assert!(plan.recommended_ctx < 131_072, "ctx 应被 KV 预算压住，实际 {}", plan.recommended_ctx);
+        assert!(plan.est_vram_bytes <= 16 * GIB);
+    }
+
+    #[test]
+    fn tensor_split_sums_to_100_for_unequal_cards() {
+        let gpus: Vec<GpuInfo> = (0..3)
+            .map(|i| mk_gpu(i, "gfx1201", [8.0, 16.0, 24.0][i as usize], 8.0, false))
+            .collect();
+        let split = compute_tensor_split(&gpus, 64 * GIB);
+        let parts: Vec<u64> = split.split(',').filter_map(|x| x.parse().ok()).collect();
+        assert_eq!(parts.len(), 3, "三卡应输出三段，实际 {split}");
+        assert_eq!(parts.iter().sum::<u64>(), 100, "百分比之和须为 100，实际 {split}");
     }
 
     #[test]

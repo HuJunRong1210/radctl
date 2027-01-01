@@ -15,7 +15,6 @@ import {
   Square,
   Terminal,
   Trash2,
-  Zap,
 } from "lucide-react";
 import {
   configLoad,
@@ -26,7 +25,6 @@ import {
   gpuList,
   gpuPlanModel,
   llamaAutoDetect,
-  modelPickDir,
   modelPickFile,
   modelsScan,
   onLoadProgress,
@@ -40,11 +38,11 @@ import {
   systemSnapshot,
   tuneStatus,
   type EngineMode,
+  type EngineStatus,
   type FitPlan,
   type GpuInfo,
   type GpuRuntimeSettings,
   type HealthPayload,
-  type KvmemSettings,
   type LlamaSettings,
   type LoadProgress,
   type LogLine,
@@ -58,12 +56,9 @@ import {
 import { applyForm, extractForm } from "../lib/radyaml";
 import {
   applyPresetToModelFields,
-  baseName,
-  buildCtxQuickValues,
   displayModelName,
   fmtBytes,
   fmtNum,
-  isKvmemModelSupported,
 } from "../lib/format";
 import { Checkbox, NumberInput, Select, Toggle } from "../components/ui";
 import { useToast } from "../components/Toast";
@@ -115,13 +110,11 @@ export default function ServicePage({
   const [localModels, setLocalModels] = useState<RadModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [appSettings, setAppSettings] = useState<RadctlSettings | null>(null);
-  const [kvDraft, setKvDraft] = useState<KvmemSettings | null>(null);
   const [llDraft, setLlDraft] = useState<LlamaSettings | null>(null);
   const [gpuEnvDraft, setGpuEnvDraft] = useState<GpuRuntimeSettings | null>(null);
+  const [engines, setEngines] = useState<EngineStatus[]>([]);
   const [showGpuPanel, setShowGpuPanel] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [kvArchs, setKvArchs] = useState<string[]>([]);
-  const [kvEngineVer, setKvEngineVer] = useState<string | null>(null);
   const pending = useRef<LogLine[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
   const stickBottom = useRef(true);
@@ -204,12 +197,8 @@ export default function ServicePage({
       modelsScan().catch(() => [] as RadModelInfo[]),
       tuneStatus().catch(() => null),
       engineStatuses().catch(() => []),
-    ]).then(([cfg, s, scanned, tune, es]) => {
-      const kvEng = es.find((x) => x.key === "kvmem");
-      if (kvEng) {
-        setKvArchs(kvEng.supported_archs ?? []);
-        setKvEngineVer(kvEng.version ?? null);
-      }
+    ]).then(([cfg, s, scanned, tune, eng]) => {
+      setEngines(eng ?? []);
       let stdPath = "";
       const first = cfg ? extractForm(cfg.yaml).form?.models[0] : undefined;
       if (first) {
@@ -222,19 +211,11 @@ export default function ServicePage({
       if (tune) setTuneInfo(tune);
       if (s) {
         setAppSettings(s);
-        setKvDraft(s.kvmem);
         setLlDraft(s.llama);
         setGpuEnvDraft(s.gpu_env);
         const rawMode = status?.engine_mode ?? s.engine_mode;
-        const effMode: EngineMode =
-          rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
-        setSelectedModel(
-          effMode === "kvmem"
-            ? s.kvmem.model_path || stdPath
-            : effMode === "llama"
-              ? s.llama.model_path
-              : stdPath,
-        );
+        const effMode: EngineMode = rawMode === "llama" ? "llama" : "standard";
+        setSelectedModel(effMode === "llama" ? s.llama.model_path : stdPath);
       } else if (stdPath) {
         setSelectedModel(stdPath);
       }
@@ -242,25 +223,15 @@ export default function ServicePage({
   }, [status?.phase, status?.engine_mode]);
 
   const rawEngineMode = status?.engine_mode ?? appSettings?.engine_mode;
-  const engineMode: EngineMode =
-    rawEngineMode === "kvmem" ? "kvmem" : rawEngineMode === "llama" ? "llama" : "standard";
+  const engineMode: EngineMode = rawEngineMode === "llama" ? "llama" : "standard";
 
   const activeInfoPath =
-    selectedModel ||
-    (engineMode === "kvmem"
-      ? kvDraft?.model_path || activePath
-      : engineMode === "llama"
-        ? llDraft?.model_path || ""
-        : activePath);
+    selectedModel || (engineMode === "llama" ? llDraft?.model_path || "" : activePath);
 
   const isPreviewingOther =
     Boolean(selectedModel) &&
     selectedModel !==
-      (engineMode === "kvmem"
-        ? kvDraft?.model_path || activePath
-        : engineMode === "llama"
-          ? llDraft?.model_path || ""
-          : activePath);
+      (engineMode === "llama" ? llDraft?.model_path || "" : activePath);
 
   useEffect(() => {
     const m = localModels.find((x) => x.path === activeInfoPath);
@@ -292,16 +263,9 @@ export default function ServicePage({
       await engineSwitchMode(mode, shouldRestart);
       const s = await settingsLoad();
       setAppSettings(s);
-      setKvDraft(s.kvmem);
       setLlDraft(s.llama);
       setGpuEnvDraft(s.gpu_env);
-      setSelectedModel(
-        mode === "kvmem"
-          ? s.kvmem.model_path || activePath
-          : mode === "llama"
-            ? s.llama.model_path
-            : activePath,
-      );
+      setSelectedModel(mode === "llama" ? s.llama.model_path : activePath);
     } catch (e) {
       setToast(String(e));
     } finally {
@@ -309,9 +273,6 @@ export default function ServicePage({
     }
   };
 
-  const kvDirty = Boolean(
-    appSettings && kvDraft && JSON.stringify(kvDraft) !== JSON.stringify(appSettings.kvmem),
-  );
   const llDirty = Boolean(
     appSettings && llDraft && JSON.stringify(llDraft) !== JSON.stringify(appSettings.llama),
   );
@@ -320,26 +281,6 @@ export default function ServicePage({
       gpuEnvDraft &&
       JSON.stringify(gpuEnvDraft) !== JSON.stringify(appSettings.gpu_env),
   );
-
-  const saveKvmem = async () => {
-    if (!appSettings || !kvDraft) return;
-    setBusy(true);
-    setSavedMsg(null);
-    setToast(null);
-    try {
-      const next: RadctlSettings = { ...appSettings, kvmem: kvDraft };
-      await settingsSave(next);
-      setAppSettings(next);
-      setSavedMsg("已保存 KVMem 参数（重启生效）");
-      gToast.ok("已保存 KVMem 参数（重启生效）");
-      setTimeout(() => setSavedMsg(null), 2500);
-    } catch (e) {
-      setToast(String(e));
-      gToast.error(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const saveLlama = async () => {
     if (!appSettings || !llDraft) return;
@@ -375,30 +316,6 @@ export default function ServicePage({
       gToast.error(String(e));
     } finally {
       setBusy(false);
-    }
-  };
-
-  const autoFitKvmem = async () => {
-    if (!kvDraft) return;
-    const m = localModels.find((x) => x.path === (kvDraft.model_path || activePath));
-    try {
-      const plan = await gpuPlanModel({
-        file_size: m?.file_size ?? 14 * 1024 ** 3,
-        format_kind: "rad",
-        architecture: m?.architecture ?? "qwen35",
-        n_layers: m?.n_layers ?? 64,
-        n_ctx_train: m?.n_ctx_train ?? 262144,
-        n_expert: m?.n_expert ?? 0,
-        has_vision: false,
-        draft_arch: m?.draft_arch ?? "DFlash2DraftModel",
-        preferred_engine: "kvmem",
-      });
-      if (plan.kvmem_patch) {
-        setKvDraft({ ...kvDraft, ...plan.kvmem_patch, ssd_enabled: false });
-        gToast.ok("已按本机显卡与内存生成推荐 KVMem 参数（记得保存）");
-      }
-    } catch (e) {
-      gToast.error(String(e));
     }
   };
 
@@ -473,22 +390,6 @@ export default function ServicePage({
         return;
       }
 
-      const kvSupported = isKvmemModelSupported(target?.architecture, selectedModel);
-      if (engineMode === "kvmem" && kvSupported) {
-        const nextSettings: RadctlSettings = {
-          ...settings,
-          kvmem: { ...settings.kvmem, model_path: selectedModel },
-        };
-        await settingsSave(nextSettings);
-        setAppSettings(nextSettings);
-        setKvDraft(nextSettings.kvmem);
-        window.dispatchEvent(new Event("radctl-model-changed"));
-        if (running) await serverRestart();
-        else await serverStart();
-        gToast.ok(`已切换 KVMem 模型为 ${displayModelName(selectedModel)} 并${running ? "重启" : "启动"}`);
-        return;
-      }
-
       // .rad → standard 模式
       const cfg = await configLoad();
       const ex = extractForm(cfg.yaml);
@@ -513,21 +414,9 @@ export default function ServicePage({
       const applied = applyForm(cfg.yaml, ex.form, nextForm);
       if (applied.errors.length > 0 || !applied.yaml) throw new Error(applied.errors.join("；"));
       await configSave(applied.yaml);
-      if (kvSupported) {
-        const nextSettings: RadctlSettings = {
-          ...settings,
-          engine_mode: "standard",
-          kvmem: { ...settings.kvmem, model_path: selectedModel },
-        };
-        await settingsSave(nextSettings);
-        setAppSettings(nextSettings);
-        setKvDraft(nextSettings.kvmem);
-      } else {
-        await engineSwitchMode("standard", false);
-        const refreshed = await settingsLoad();
-        setAppSettings(refreshed);
-        setKvDraft(refreshed.kvmem);
-      }
+      await engineSwitchMode("standard", false);
+      const refreshed = await settingsLoad();
+      setAppSettings(refreshed);
       setActivePath(selectedModel);
       const updatedModel = nextForm.models.find((m) => m.name === activeSlot);
       if (updatedModel) setActiveFields(updatedModel.fields);
@@ -557,6 +446,25 @@ export default function ServicePage({
   const canStop = ["starting", "loading", "running"].includes(phase);
   const canStart = ["offline", "failed"].includes(phase);
 
+  // 启动前检查：引擎未装 / 模型未选 / 模型未在扫描结果中找到时内联提示并禁用启动
+  const startTargetPath =
+    engineMode === "llama" ? (llDraft?.model_path ?? "") : activePath;
+  const preflightIssues: string[] = [];
+  if (engines.length > 0) {
+    const eng = engines.find((e) => e.key === (engineMode === "llama" ? "llama" : "radiance"));
+    if (eng && !eng.installed) {
+      preflightIssues.push(
+        engineMode === "llama" ? "未检测到 llama-server，请先安装后重试" : "未检测到 radiance，请先安装后重试",
+      );
+    }
+  }
+  if (!startTargetPath.trim()) {
+    preflightIssues.push(engineMode === "llama" ? "未选择 GGUF 模型，请在下方选择或去模型库下载" : "未配置模型，请在下方选择或去模型库下载");
+  } else if (localModels.length > 0 && !localModels.some((m) => m.path === startTargetPath)) {
+    preflightIssues.push("当前模型未在扫描结果中找到，请确认路径是否正确，或去模型库重新扫描");
+  }
+  const startBlocked = preflightIssues.length > 0;
+
   const progressPct = progress?.frac != null ? Math.min(100, Math.round(progress.frac * 100)) : 0;
   const progressTitle =
     progress?.kind === "done"
@@ -574,6 +482,24 @@ export default function ServicePage({
         (progress.rate ? ` · ${progress.rate}` : "")
       : "";
 
+  useEffect(() => {
+    if (phase === "running") {
+      try {
+        localStorage.setItem("radctl-first-run-done", "1");
+      } catch {
+        // ignore
+      }
+    }
+  }, [phase]);
+
+  const firstRunDone = (() => {
+    try {
+      return localStorage.getItem("radctl-first-run-done") === "1";
+    } catch {
+      return true;
+    }
+  })();
+
   const toggleGpuSel = (idx: number) => {
     if (!gpuEnvDraft) return;
     const cur = gpuEnvDraft.selected_gpus;
@@ -583,14 +509,21 @@ export default function ServicePage({
 
   return (
     <div className="flex h-full flex-col gap-3 p-4 overflow-auto">
-      {/* 状态卡 + 三引擎运行控制 */}
-      <div className="grid shrink-0 grid-cols-1 gap-3 lg:grid-cols-2">
+      {!firstRunDone && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent/5 px-3 py-2 text-xs text-slate-300">
+          <span className="font-medium text-accent">首次上路：</span>
+          <span>1. 在「模型库」选好模型 → 2. 点下方「启动」 → 3. 在「接入」复制配置给客户端</span>
+          <span className="text-slate-500">（首次成功启动后此条自动消失）</span>
+        </div>
+      )}
+      {/* 状态卡 + 双引擎运行控制 */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="rounded-lg border border-ink-800 bg-ink-900 p-4">
           <div className="mb-3 text-xs font-medium uppercase tracking-wider text-slate-500">
             服务状态
           </div>
           <dl className="space-y-1.5 text-sm">
-            <Row k="引擎" v={engineMode === "kvmem" ? "KVMem" : engineMode === "llama" ? "llama-server" : "标准 · radiance"} />
+            <Row k="引擎" v={engineMode === "llama" ? "llama-server" : "标准 · radiance"} />
             <Row k="地址" v={status?.address ?? "—"} />
             <Row k="PID" v={status?.pid != null ? String(status.pid) : "—"} />
             <Row k="已运行" v={fmtUptime(status?.started_at ?? null)} />
@@ -628,15 +561,6 @@ export default function ServicePage({
                 标准 · Radiance
               </button>
               <button
-                onClick={() => switchMode("kvmem")}
-                disabled={busy}
-                className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                  engineMode === "kvmem" ? "bg-accent/30 text-accent" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Zap size={11} /> KVMem
-              </button>
-              <button
                 onClick={() => switchMode("llama")}
                 disabled={busy}
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${
@@ -652,7 +576,14 @@ export default function ServicePage({
           <div className="flex flex-wrap items-center gap-2">
             <Btn
               onClick={() => run(serverStart)}
-              disabled={busy || !canStart}
+              disabled={busy || !canStart || startBlocked}
+              title={
+                startBlocked
+                  ? preflightIssues.join("；")
+                  : !canStart
+                    ? "服务已在运行或正在启动，无法重复启动"
+                    : "启动当前引擎"
+              }
               cls="bg-ok/20 text-ok hover:bg-ok/30"
               icon={<Play size={14} />}
             >
@@ -661,6 +592,7 @@ export default function ServicePage({
             <Btn
               onClick={() => run(serverStop)}
               disabled={busy || !canStop}
+              title={!canStop ? "服务未运行，无法停止" : "停止服务（先优雅退出）"}
               cls="bg-err/20 text-err hover:bg-err/30"
               icon={<Square size={14} />}
             >
@@ -669,11 +601,28 @@ export default function ServicePage({
             <Btn
               onClick={() => run(serverRestart)}
               disabled={busy || !canStop}
+              title={!canStop ? "服务未运行，无法重启" : "重启服务"}
               cls="bg-accent/20 text-accent hover:bg-accent/30"
               icon={<RotateCw size={14} />}
             >
               重启
             </Btn>
+          </div>
+          {startBlocked && canStart && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn">
+              <span>{preflightIssues.join("；")}</span>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("models")}
+                  className="rounded bg-warn/20 px-2 py-0.5 font-medium text-warn hover:bg-warn/30"
+                >
+                  去模型库
+                </button>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
             <div className="ml-auto flex items-center gap-1.5">
               <button
                 type="button"
@@ -718,12 +667,6 @@ export default function ServicePage({
               if (!Number.isFinite(n) || n <= 0) return "—";
               return n >= 1024 ? `${Math.round(n / 1024)}K (${fmtNum(n)})` : fmtNum(n);
             };
-            const isKvmemUnsupported =
-              engineMode === "kvmem" &&
-              Boolean(activeInfoPath) &&
-              Boolean(info?.architecture) &&
-              kvArchs.length > 0 &&
-              !isKvmemModelSupported(info?.architecture, activeInfoPath, kvArchs);
             const gpu0 = gpus[0];
             const totalFreeVram = gpus
               .filter((g) => !g.is_apu || gpus.every((x) => x.is_apu))
@@ -737,9 +680,7 @@ export default function ServicePage({
               : undefined;
             const titleModel =
               displayModelName(info?.name || activeInfoPath) ||
-              (engineMode === "kvmem"
-                ? kvDraft?.model_name || "未选模型"
-                : engineMode === "llama"
+              (engineMode === "llama"
                   ? llDraft?.model_name || "未选 GGUF"
                   : activeSlot || "未配置模型");
             const cleanQuant =
@@ -795,13 +736,6 @@ export default function ServicePage({
                   )}
                   {info?.architecture && <InfoChip text={info.architecture} tone="accent" />}
                   {cleanQuant && <InfoChip text={cleanQuant} />}
-                  {engineMode === "kvmem" && (
-                    <>
-                      <InfoChip text={`KV ${kvDraft?.kv_cache_dtype ?? "bf16"} / State ${kvDraft?.state_cache_dtype ?? "f16"}`} tone="ok" />
-                      <InfoChip text={`上下文 ${fmtCtx(kvDraft?.max_model_len)}`} />
-                      <InfoChip text={kvDraft?.ssd_enabled ? "RAM+SSD" : `RAM ${fmtBytes((kvDraft?.host_mib ?? 0) * 1048576)}`} />
-                    </>
-                  )}
                   {engineMode === "llama" && (
                     <>
                       <InfoChip text={`${(llDraft?.backend ?? "auto").toUpperCase()}`} tone="ok" />
@@ -822,12 +756,6 @@ export default function ServicePage({
                     </>
                   )}
                 </div>
-
-                {isKvmemUnsupported && (
-                  <div className="rounded bg-warn/10 px-2 py-1 text-[10px] text-warn">
-                    当前 KVMem{kvEngineVer ? ` (${kvEngineVer})` : ""} 仅提供 {kvArchs.join(" / ")} 插件，不支持 {info?.architecture}；请切回标准模式或更换模型。
-                  </div>
-                )}
 
                 {activePlan && activePlan.notes.length > 0 && (
                   <div className="rounded bg-ink-800/70 px-2 py-1 text-[10px] text-slate-300">
@@ -862,7 +790,7 @@ export default function ServicePage({
                   )}
                   <span
                     className="ml-auto flex cursor-help items-center gap-1 text-slate-600"
-                    title="三引擎互斥运行；停止时先发送 SIGTERM 优雅退出（30s 后 SIGKILL）。"
+                    title="双引擎互斥运行；停止时先发送 SIGTERM 优雅退出（30s 后 SIGKILL）。"
                   >
                     <Info size={11} /> 优雅退出
                   </span>
@@ -872,150 +800,6 @@ export default function ServicePage({
           })()}
         </div>
       </div>
-
-      {/* ---------- KVMem 参数卡片 ---------- */}
-      {engineMode === "kvmem" && kvDraft && (
-        <div key="kvmem-card" className="anim-card-in shrink-0 rounded-lg border border-accent/30 bg-ink-900 p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-200">
-              <Zap size={13} className="text-accent" /> KVMem 参数
-              <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${kvDraft.ssd_enabled ? "bg-warn/20 text-warn" : "bg-ok/15 text-ok"}`}>
-                {kvDraft.ssd_enabled ? "SSD 溢出" : "纯显存 + RAM"}
-              </span>
-              {kvDraft.model_path && (
-                <span className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] font-normal text-slate-300" title={kvDraft.model_path}>
-                  绑定: {baseName(kvDraft.model_path)}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {kvDirty && <span className="rounded bg-warn/20 px-1.5 py-0.5 text-[10px] font-medium text-warn">未保存</span>}
-              {savedMsg && !kvDirty && <span className="text-[11px] text-ok">{savedMsg}</span>}
-              <button
-                type="button"
-                onClick={autoFitKvmem}
-                className="flex items-center gap-1 rounded bg-ok/15 px-2 py-1 text-[10px] font-medium text-ok hover:bg-ok/25"
-              >
-                <Sparkles size={11} /> 智能适配硬件
-              </button>
-              <button
-                onClick={saveKvmem}
-                disabled={busy}
-                className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 ${
-                  kvDirty ? "bg-accent text-white hover:bg-accent/90" : "bg-accent/20 text-accent hover:bg-accent/30"
-                }`}
-              >
-                <Save size={11} /> {kvDirty ? "保存更改" : "保存 KVMem 配置"}
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-[11px] sm:grid-cols-4 lg:grid-cols-8">
-            <div className="flex flex-col gap-0.5 lg:col-span-2">
-              <span className="text-[10px] text-slate-500">逻辑上下文</span>
-              <NumberInput
-                value={kvDraft.max_model_len}
-                step={8192}
-                min={8192}
-                onChange={(v) => setKvDraft({ ...kvDraft, max_model_len: v })}
-                quickValues={buildCtxQuickValues(
-                  localModels.find((m) => m.path === kvDraft.model_path)?.n_ctx_train,
-                )}
-              />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">显存 KV 预算</span>
-              <NumberInput value={kvDraft.budget_tokens} step={512} min={1024} onChange={(v) => setKvDraft({ ...kvDraft, budget_tokens: v })} />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">生成预留</span>
-              <NumberInput value={kvDraft.replay_tokens} step={512} min={512} onChange={(v) => setKvDraft({ ...kvDraft, replay_tokens: v })} />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">RAM 池 (MiB)</span>
-              <NumberInput
-                value={kvDraft.host_mib}
-                step={256}
-                min={0}
-                onChange={(v) => setKvDraft({ ...kvDraft, host_mib: v })}
-                quickValues={[
-                  { label: "2G", value: 2048 },
-                  { label: "4G", value: 4096 },
-                  { label: "8G", value: 8192 },
-                ]}
-              />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">Prefill 块</span>
-              <NumberInput
-                value={kvDraft.max_batched_tokens}
-                step={128}
-                min={64}
-                onChange={(v) => setKvDraft({ ...kvDraft, max_batched_tokens: v })}
-                quickValues={[
-                  { label: "256", value: 256 },
-                  { label: "512", value: 512 },
-                ]}
-              />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">端口</span>
-              <NumberInput value={kvDraft.port} step={1} min={1024} max={65535} onChange={(v) => setKvDraft({ ...kvDraft, port: v })} />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Select
-                size="xs"
-                value={kvDraft.state_cache_dtype}
-                onChange={(v) => setKvDraft({ ...kvDraft, state_cache_dtype: v })}
-                options={[
-                  { value: "f32", label: "State f32" },
-                  { value: "f16", label: "State f16" },
-                ]}
-              />
-              <Select
-                size="xs"
-                value={kvDraft.drafter}
-                onChange={(v) => setKvDraft({ ...kvDraft, drafter: v })}
-                options={[
-                  { value: "dflash2", label: "dflash2 ×7" },
-                  { value: "off", label: "无草稿" },
-                ]}
-              />
-            </div>
-          </div>
-
-          <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-ink-800 pt-2 text-[11px]">
-            <Toggle
-              checked={kvDraft.ssd_enabled}
-              onChange={(checked) => setKvDraft({ ...kvDraft, ssd_enabled: checked })}
-              label="启用 SSD 溢出"
-            />
-            {kvDraft.ssd_enabled && (
-              <>
-                <div className="flex min-w-[200px] flex-1 items-center gap-1">
-                  <input
-                    value={kvDraft.ssd_path}
-                    onChange={(e) => setKvDraft({ ...kvDraft, ssd_path: e.target.value })}
-                    className="min-w-0 flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const d = await modelPickDir(kvDraft.ssd_path).catch(() => null);
-                      if (d) setKvDraft({ ...kvDraft, ssd_path: d });
-                    }}
-                    className="flex items-center gap-1 rounded bg-ink-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-ink-700"
-                  >
-                    <FolderOpen size={11} /> 目录…
-                  </button>
-                </div>
-                <NumberInput value={kvDraft.ssd_mib} step={1024} min={1024} onChange={(v) => setKvDraft({ ...kvDraft, ssd_mib: v })} className="w-28" />
-              </>
-            )}
-            <span className="ml-auto text-[10px] text-slate-500">KV 精度固定 bf16</span>
-          </div>
-        </div>
-      )}
 
       {/* ---------- llama-server 参数卡片（全 AMD 显卡通用）---------- */}
       {engineMode === "llama" && llDraft && (
@@ -1188,14 +972,11 @@ export default function ServicePage({
               : []),
             ...localModels.map((m) => {
               const isGguf = m.format_kind === "gguf";
-              const kvOk = isKvmemModelSupported(m.architecture, m.path);
               const badge = isGguf
                 ? "GGUF·llama"
-                : engineMode === "kvmem" && !kvOk
-                  ? "切至标准"
-                  : m.path === cardPath
-                    ? "当前"
-                    : "RAD";
+                : m.path === cardPath
+                  ? "当前"
+                  : "RAD";
               return {
                 value: m.path,
                 label: displayModelName(m.name),
@@ -1494,17 +1275,20 @@ function Btn({
   disabled,
   cls,
   icon,
+  title,
 }: {
   children: React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
   cls: string;
   icon: React.ReactNode;
+  title?: string;
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
+      title={title}
       className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${cls}`}
     >
       {icon}

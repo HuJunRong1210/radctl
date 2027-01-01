@@ -41,26 +41,27 @@
     }
   },
   "engine_mode": "standard",
-  "kvmem": {
-    "binary": "/path/to/kvmem/build/radiance-linux-gfx120x/bin/radiance-kvmem-server",
-    "radiance_home": "/path/to/kvmem/build/radiance-linux-gfx120x/radiance_home",
-    "rocm_path": "/opt/rocm",
+  "llama": {
+    "binary": "/usr/bin/llama-server",
+    "backend": "auto",
     "host": "127.0.0.1",
-    "port": 8000,
-    "model_name": "qwen38",
-    "model_path": "/path/to/models/qwen3.8-27b-iq3r-v4.rad",
-    "max_model_len": 262144,
-    "budget_tokens": 13312,
-    "replay_tokens": 4096,
-    "max_batched_tokens": 256,
-    "host_mib": 3584,
-    "gpu_headroom_mib": 96,
-    "kv_cache_dtype": "bf16",
-    "state_cache_dtype": "f16",
-    "drafter": "dflash2",
-    "speculative_tokens": 7,
-    "ssd_enabled": false,
-    "ssd_path": "/path/to/kvmem-ssd",
-    "ssd_mib": 8192
-  }
+    "port": 8080,
+    "model_name": "",
+    "model_path": "/path/to/models/model.gguf",
+    "mmproj_path": "",
+    "ctx_size": 65536,
+    "n_gpu_layers": -1,
+    "split_mode": "none",
+    "tensor_split": "",
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0",
+    "flash_attn": true,
+    "parallel": 1,
+    "threads": 0,
+    "batch_size": 1024,
+    "ubatch_size": 256,
+    "jinja": true,
+    "extra_args": ""
+  },
+  "hf_endpoint": ""
 }

@@ -376,9 +376,29 @@ export default function TunePage({ online }: { online: boolean }) {
         </div>
       )}
 
+      {/* 锚点导航：长页一键跳转各分区 */}
+      <div className="flex shrink-0 flex-wrap gap-1 rounded-lg border border-ink-800 bg-ink-900 p-2">
+        {[
+          ["tune-mem", "内存与显存"],
+          ["tune-env", "环境自检"],
+          ["tune-vram", "显存预算"],
+          ["tune-radtune", "核函数调优"],
+          ["tune-bench", "测速 A/B"],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            className="rounded bg-ink-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-ink-700"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* 运行时内存与显存检测 / 清理 */}
       {mem && (
-        <section className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+        <section id="tune-mem" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
               <Cpu size={14} className="text-accent" /> 运行时内存与显存检测 / 清理
@@ -388,19 +408,23 @@ export default function TunePage({ online }: { online: boolean }) {
             </div>
             <div className="flex flex-wrap gap-1.5">
               <button
-                onClick={() =>
+                onClick={() => {
+                  if (!window.confirm("将停止推理引擎并释放显存，当前会话会被中断。确认执行？")) return;
                   runMemAction(async () => {
                     await serverStop();
                     return "已停止推理引擎并释放显存";
-                  })
-                }
+                  });
+                }}
                 disabled={memBusy || (!online && mem.kfd_pids.length === 0)}
                 className="flex items-center gap-1 rounded bg-err/15 px-2 py-1 text-[11px] font-medium text-err hover:bg-err/25 disabled:opacity-40"
               >
                 <Square size={11} /> 释放引擎显存
               </button>
               <button
-                onClick={() => runMemAction(memoryDropCaches)}
+                onClick={() => {
+                  if (!window.confirm("将通过 pkexec 授权执行 sync && drop_caches（释放全部页面缓存）。确认执行？")) return;
+                  runMemAction(memoryDropCaches);
+                }}
                 disabled={memBusy}
                 title="通过系统 pkexec 授权执行 sync && echo 3 > /proc/sys/vm/drop_caches"
                 className="flex items-center gap-1 rounded bg-accent/15 px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40"
@@ -408,7 +432,10 @@ export default function TunePage({ online }: { online: boolean }) {
                 <Trash2 size={11} /> 清理系统缓存
               </button>
               <button
-                onClick={() => runMemAction(memoryFlushSwap)}
+                onClick={() => {
+                  if (!window.confirm("将把 Swap 中的已换出页回刷到内存，可能短暂占用 CPU。确认执行？")) return;
+                  runMemAction(memoryFlushSwap);
+                }}
                 disabled={
                   memBusy ||
                   mem.swap_used === 0 ||
@@ -478,7 +505,7 @@ export default function TunePage({ online }: { online: boolean }) {
               </div>
               <div className="mt-1 font-mono text-[10px] text-slate-500">
                 {mem.swap_used > 0
-                  ? "纯内存 KVMem 建议保持较低 Swap 占用"
+                  ? "标准模式建议保持较低 Swap 占用"
                   : "当前 Swap 为空"}
               </div>
             </div>
@@ -574,9 +601,10 @@ export default function TunePage({ online }: { online: boolean }) {
                       <td className="px-2 py-1 text-right">
                         <button
                           disabled={memBusy || p.protected}
-                          onClick={() =>
-                            runMemAction(() => processStopGraceful(p.pid))
-                          }
+                          onClick={() => {
+                            if (!window.confirm(`将优雅结束进程 ${p.pid}（${p.name}），其占用的显存/内存将被释放。确认执行？`)) return;
+                            runMemAction(() => processStopGraceful(p.pid));
+                          }}
                           className="rounded bg-err/15 px-2 py-0.5 font-sans text-[10px] text-err hover:bg-err/25 disabled:cursor-not-allowed disabled:opacity-30"
                         >
                           结束
@@ -592,7 +620,7 @@ export default function TunePage({ online }: { online: boolean }) {
       )}
 
       {/* 环境自检 */}
-      <section className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-env" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-300">
           <CheckCircle2 size={14} className="text-ok" /> 环境自检
         </div>
@@ -638,7 +666,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* VRAM 预算拆解 + diagnostics findings */}
-      <section className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-vram" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <LayoutDashboard size={14} className="text-accent" /> 显存预算与诊断
@@ -752,7 +780,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* 一键 rad-tune */}
-      <section className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-radtune" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Terminal size={14} className="text-accent" /> 一键核函数调优（rad-tune）
@@ -902,7 +930,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* 快速测速 & A/B 对比 */}
-      <section className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-bench" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Gauge size={14} className="text-ok" /> 快速测速 & A/B 对比历史
@@ -988,6 +1016,7 @@ export default function TunePage({ online }: { online: boolean }) {
                   <th className="px-2 py-1.5">输出</th>
                   <th className="px-2 py-1.5">草稿命中</th>
                   <th className="px-2 py-1.5">摘要</th>
+                  <th className="px-2 py-1.5">配置快照</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink-800 bg-[#0a0e18] text-slate-300">
@@ -1017,6 +1046,9 @@ export default function TunePage({ online }: { online: boolean }) {
                       <td className="px-2 py-1.5">{accept}</td>
                       <td className="max-w-[200px] truncate px-2 py-1.5 font-sans text-slate-500" title={h.preview}>
                         {h.preview}
+                      </td>
+                      <td className="max-w-[220px] truncate px-2 py-1.5 font-sans text-slate-500" title={h.config_summary ?? "—"}>
+                        {h.config_summary ?? "—"}
                       </td>
                     </tr>
                   );

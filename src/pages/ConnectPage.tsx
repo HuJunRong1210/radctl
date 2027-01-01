@@ -43,18 +43,8 @@ export default function ConnectPage({
     try {
       const s = await settingsLoad();
       const rawMode = status?.engine_mode ?? s.engine_mode;
-      const effMode =
-        rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
-      if (effMode === "kvmem") {
-        isNonStandard = true;
-        setProviderLabel("KVMem");
-        const dn = displayModelName(s.kvmem.model_path) || s.kvmem.model_name;
-        detectedId = s.kvmem.model_name || dn;
-        setModelId(detectedId);
-        setContextLimit(s.kvmem.max_model_len || 0);
-        setHasImage(false);
-        setDisplayName(dn || "");
-      } else if (effMode === "llama") {
+      const effMode = rawMode === "llama" ? "llama" : "standard";
+      if (effMode === "llama") {
         isNonStandard = true;
         setProviderLabel("llama-server");
         const dn = displayModelName(s.llama.model_path) || s.llama.model_name;
@@ -112,7 +102,7 @@ export default function ConnectPage({
         }
       }
     } catch {
-      // ignore
+      setMsg({ ok: false, text: "未检测到当前引擎的模型信息，可手动填写上方字段。" });
     }
   };
 
@@ -126,6 +116,18 @@ export default function ConnectPage({
     );
 
   const syncOpenCode = async () => {
+    if (!modelId.trim()) {
+      const t = "请先填写模型 ID（可点击「重新检测」自动识别，或手动输入）。";
+      setMsg({ ok: false, text: t });
+      gToast.error(t);
+      return;
+    }
+    if (!(contextLimit > 0)) {
+      const t = "上下文上限需大于 0，请先填写或重新检测。";
+      setMsg({ ok: false, text: t });
+      gToast.error(t);
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -148,10 +150,15 @@ export default function ConnectPage({
     }
   };
 
-  const copy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text).catch(() => {});
-    setCopied(id);
-    setTimeout(() => setCopied(null), 1500);
+  const copy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(id);
+      gToast.ok("已复制到剪贴板");
+      setTimeout(() => setCopied(null), 1500);
+    } catch {
+      gToast.error("复制失败，请手动选取文本后复制");
+    }
   };
 
   const providerKey =

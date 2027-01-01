@@ -3,7 +3,6 @@
 # 实测于 RX 9070 XT (gfx1201, 16GB VRAM + 15GB RAM)
 #   - 实际 KV 容量上限约 71,892 tokens
 #   - 均值 Decode 约 110–152 tok/s（峰值 225 tok/s）
-#   - 同时支持 KVMem 256K 模式（见 docs/KVMEM.md）
 
 server:
   host: 127.0.0.1

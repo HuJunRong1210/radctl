@@ -125,7 +125,7 @@ pub fn update(app: &AppHandle, status: &ServerStatus) {
     let idx = phase_idx(status.phase.as_str());
     let addr_cell = LAST_ADDR.get_or_init(|| std::sync::Mutex::new(String::new()));
     let addr_changed = {
-        let mut g = addr_cell.lock().unwrap();
+        let mut g = addr_cell.lock().unwrap_or_else(|e| e.into_inner());
         if *g != status.address {
             *g = status.address.clone();
             true
@@ -258,7 +258,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         .expect("embedded tray icon failed to decode");
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip(&status_text(&status))
+        .tooltip(status_text(&status))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {

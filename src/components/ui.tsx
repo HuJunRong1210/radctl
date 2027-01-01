@@ -153,7 +153,7 @@ export function Select({
         title={title ?? selected?.label}
         disabled={disabled}
         onClick={() => !disabled && setOpen((v) => !v)}
-        className={`flex items-center justify-between gap-1.5 rounded border bg-[#070b12] font-mono text-slate-200 transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${
+        className={`flex items-center justify-between gap-1.5 rounded border bg-surface font-mono text-slate-200 transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${
           open
             ? "border-accent/70 ring-1 ring-accent/30"
             : "border-ink-700 hover:border-ink-600 focus-visible:border-accent/60 focus-visible:ring-1 focus-visible:ring-accent/30"
@@ -293,7 +293,7 @@ export function Checkbox({
         className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40 ${
           checked
             ? "border-accent bg-accent text-white"
-            : "border-ink-600 bg-[#070b12] text-transparent hover:border-ink-500"
+            : "border-ink-600 bg-surface text-transparent hover:border-ink-500"
         }`}
       >
         <Check size={10} strokeWidth={3} />
@@ -372,7 +372,7 @@ export function PillToggle({
       className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${
         active
           ? "border-accent/60 bg-accent/15 font-medium text-accent"
-          : "border-ink-700 bg-[#070b12] text-slate-400 hover:border-ink-600 hover:text-slate-200"
+          : "border-ink-700 bg-surface text-slate-400 hover:border-ink-600 hover:text-slate-200"
       } ${className}`}
     >
       {children}
@@ -416,7 +416,7 @@ export function NumberInput({
   };
   return (
     <div className={`flex flex-col gap-1 ${className}`}>
-      <div className="flex h-[26px] items-stretch overflow-hidden rounded border border-ink-700 bg-[#070b12] focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/25">
+      <div className="flex h-[26px] items-stretch overflow-hidden rounded border border-ink-700 bg-surface focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/25">
         <button
           type="button"
           tabIndex={-1}
@@ -468,6 +468,223 @@ export function NumberInput({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/* ---------- 布局 / 排版共享组件（阶段 A） ---------- */
+
+export function Card({
+  children,
+  className = "",
+  pad = "md",
+}: {
+  children: ReactNode;
+  className?: string;
+  pad?: "sm" | "md";
+}) {
+  return (
+    <section
+      className={`rounded-card border border-ink-800 bg-ink-900 ${
+        pad === "sm" ? "p-3" : "p-4"
+      } ${className}`}
+    >
+      {children}
+    </section>
+  );
+}
+
+export function SectionTitle({
+  icon,
+  children,
+  hint,
+  className = "",
+}: {
+  icon?: ReactNode;
+  children: ReactNode;
+  hint?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`mb-2 flex items-baseline gap-2 ${className}`}>
+      {icon}
+      <span className="text-xs font-semibold text-slate-300">{children}</span>
+      {hint && <span className="text-micro text-slate-600">{hint}</span>}
+    </div>
+  );
+}
+
+export type BtnVariant = "primary" | "ok" | "danger" | "ghost" | "subtle";
+
+export function Btn({
+  variant = "subtle",
+  size = "sm",
+  busy = false,
+  children,
+  className = "",
+  ...props
+}: {
+  variant?: BtnVariant;
+  size?: "sm" | "md";
+  busy?: boolean;
+  children: ReactNode;
+  className?: string;
+} & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "className">) {
+  const styles: Record<BtnVariant, string> = {
+    primary:
+      "bg-accent/20 text-accent hover:bg-accent/30 disabled:bg-ink-800 disabled:text-slate-500",
+    ok: "bg-ok/20 text-ok hover:bg-ok/30 disabled:bg-ink-800 disabled:text-slate-500",
+    danger:
+      "bg-err/20 text-err hover:bg-err/30 disabled:bg-ink-800 disabled:text-slate-500",
+    ghost:
+      "bg-transparent text-slate-300 hover:bg-ink-800 disabled:text-slate-600",
+    subtle:
+      "bg-ink-800 text-slate-300 hover:bg-ink-700 disabled:bg-ink-800 disabled:text-slate-600",
+  };
+  const pad = size === "md" ? "px-3 py-1.5 text-sm" : "px-2.5 py-1 text-xs";
+  return (
+    <button
+      type="button"
+      disabled={props.disabled || busy}
+      className={`flex items-center gap-1.5 rounded font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${styles[variant]} ${className}`}
+      {...props}
+    >
+      {busy ? <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" /> : null}
+      {children}
+    </button>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  className = "",
+}: {
+  value: T;
+  options: { value: T; label: ReactNode; disabled?: boolean }[];
+  onChange: (value: T) => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`flex rounded-md bg-ink-800 p-0.5 ${className}`}
+    >
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          role="tab"
+          aria-selected={value === opt.value}
+          disabled={opt.disabled}
+          onClick={() => onChange(opt.value)}
+          className={`rounded px-2.5 py-1 text-label font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${
+            value === opt.value
+              ? "bg-ink-600 text-slate-100"
+              : "text-slate-500 hover:text-slate-300"
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Field({
+  label,
+  hint,
+  children,
+  className = "",
+}: {
+  label?: ReactNode;
+  hint?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <label className={`flex flex-col gap-1 ${className}`}>
+      {label !== undefined && (
+        <span className="text-label text-slate-500">{label}</span>
+      )}
+      {children}
+      {hint && <span className="text-micro text-slate-600">{hint}</span>}
+    </label>
+  );
+}
+
+export function EmptyState({
+  icon,
+  children,
+  action,
+  className = "",
+}: {
+  icon?: ReactNode;
+  children: ReactNode;
+  action?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`flex flex-col items-center gap-2 rounded-card border border-dashed border-ink-800 bg-ink-900/40 p-6 text-center text-xs text-slate-500 ${className}`}
+    >
+      {icon}
+      <div>{children}</div>
+      {action}
+    </div>
+  );
+}
+
+export type BadgeTone = "accent" | "ok" | "warn" | "err" | "neutral";
+
+export function StatusBadge({
+  tone = "neutral",
+  children,
+  className = "",
+  title,
+}: {
+  tone?: BadgeTone;
+  children: ReactNode;
+  className?: string;
+  title?: string;
+}) {
+  const tones: Record<BadgeTone, string> = {
+    accent: "bg-accent/15 text-accent",
+    ok: "bg-ok/15 text-ok",
+    warn: "bg-warn/15 text-warn",
+    err: "bg-err/15 text-err",
+    neutral: "bg-ink-800 text-slate-300",
+  };
+  return (
+    <span
+      title={title}
+      className={`rounded px-1.5 py-0.5 font-mono text-micro font-medium ${tones[tone]} ${className}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-card border border-ink-800 bg-ink-900 px-3 py-2.5">
+      <div className="min-w-0">
+        <div className="text-xs font-semibold text-slate-200">{title}</div>
+        {subtitle && <div className="truncate text-micro text-slate-500">{subtitle}</div>}
+      </div>
+      {actions && <div className="ml-auto flex gap-2">{actions}</div>}
     </div>
   );
 }

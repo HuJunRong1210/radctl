@@ -59,7 +59,7 @@ export default function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
-  const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "kvmem" | "llama"; label: string } | null>(null);
+  const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "llama"; label: string } | null>(null);
   const [modelTick, setModelTick] = useState(0);
 
   useEffect(() => {
@@ -119,12 +119,10 @@ export default function App() {
       try {
         const s = await settingsLoad();
         const rawMode = status?.engine_mode ?? s.engine_mode;
-        const mode: "standard" | "kvmem" | "llama" =
-          rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
+        const mode: "standard" | "llama" =
+          rawMode === "llama" ? "llama" : "standard";
         let label = "";
-        if (mode === "kvmem") {
-          label = displayModelName(s.kvmem.model_path) || s.kvmem.model_name || "未选模型";
-        } else if (mode === "llama") {
+        if (mode === "llama") {
           label = displayModelName(s.llama?.model_path) || s.llama?.model_name || "未选 GGUF";
         } else {
           const cfg = await configLoad().catch(() => null);
@@ -162,30 +160,31 @@ export default function App() {
   return (
     <div className="flex h-full bg-ink-950 text-slate-200">
       {/* 侧边栏 */}
-      <aside className="flex w-44 shrink-0 flex-col border-r border-ink-800 bg-ink-900">
-        <div className="flex items-center gap-2 px-4 py-4">
-          <Zap size={18} className="text-accent" />
-          <span className="text-sm font-semibold tracking-wide">radctl</span>
+      <aside className="flex w-14 shrink-0 flex-col border-r border-ink-800 bg-ink-900 lg:w-44">
+        <div className="flex items-center gap-2 px-3 py-4 lg:px-4">
+          <Zap size={18} className="text-accent shrink-0" />
+          <span className="hidden text-sm font-semibold tracking-wide lg:block">radctl</span>
         </div>
         <nav className="flex flex-col gap-1 px-2">
           {nav.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setPage(id)}
+              title={label}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
                 page === id
                   ? "bg-ink-700 text-white"
                   : "text-slate-400 hover:bg-ink-800 hover:text-slate-200"
               }`}
             >
-              <Icon size={16} />
-              {label}
+              <Icon size={16} className="shrink-0" />
+              <span className="hidden lg:block">{label}</span>
             </button>
           ))}
         </nav>
         <div className="mt-auto border-t border-ink-800/80 px-3 py-2.5">
-          <div className="flex items-center justify-between gap-1">
-            <span className="font-mono text-[11px] text-slate-400">
+          <div className="flex items-center justify-between gap-1 lg:justify-between">
+            <span className="hidden font-mono text-[11px] text-slate-400 lg:block">
               {version ? `v${version}` : "…"}
             </span>
             <button
@@ -217,20 +216,14 @@ export default function App() {
           {headerModel && (
             <span
               className="hidden items-center gap-1.5 rounded border border-ink-700 bg-ink-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:flex"
-              title={`${headerModel.mode === "kvmem" ? "KVMem" : headerModel.mode === "llama" ? "llama-server" : "标准 · radiance"} · ${headerModel.label}`}
+              title={`${headerModel.mode === "llama" ? "llama-server" : "标准 · radiance"} · ${headerModel.label}`}
             >
               <span
                 className={
-                  headerModel.mode === "kvmem"
-                    ? "text-accent"
-                    : headerModel.mode === "llama"
-                      ? "text-ok"
-                      : "text-slate-400"
+                  headerModel.mode === "llama" ? "text-ok" : "text-slate-400"
                 }
               >
-                {headerModel.mode === "kvmem"
-                  ? "⚡ KVMem"
-                  : headerModel.mode === "llama"
+                {headerModel.mode === "llama"
                     ? "llama"
                     : "标准"}
               </span>

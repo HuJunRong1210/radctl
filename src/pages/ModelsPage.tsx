@@ -28,6 +28,7 @@ import {
   downloadStart,
   engineSwitchMode,
   gpuPlanModel,
+  gpuPlanBatch,
   hfListFiles,
   hfSearchModels,
   modelInspect,
@@ -57,10 +58,9 @@ import {
   fmtBytes,
   fmtEta,
   fmtNum,
-  isKvmemModelSupported,
   verdictBadgeCls,
 } from "../lib/format";
-import { Select } from "../components/ui";
+import { EmptyState, Select } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 type TabId = "local" | "catalog" | "hf";
@@ -80,6 +80,11 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   const [activeSlot, setActiveSlot] = useState<string>("");
   const [slots, setSlots] = useState<Array<{ name: string; modelPath: string }>>([]);
   const [newDir, setNewDir] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const [localFormat, setLocalFormat] = useState<"all" | "rad" | "gguf">("all");
+  const [localSort, setLocalSort] = useState<"score" | "size" | "name">("score");
+  const [hfLimit, setHfLimit] = useState(24);
+  const [hfCustomDraft, setHfCustomDraft] = useState<string | null>(null);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [draftPreset, setDraftPreset] = useState<ModelPreset>(emptyPreset());
   const [busy, setBusy] = useState(false);
@@ -130,27 +135,32 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   };
 
   const refreshPlansForLocal = async (list: RadModelInfo[]) => {
-    const map: Record<string, FitPlan> = {};
-    await Promise.all(
-      list.map(async (m) => {
-        try {
-          map[m.path] = await gpuPlanModel({
-            file_size: m.file_size,
-            format_kind: m.format_kind,
-            architecture: m.architecture,
-            n_layers: m.n_layers,
-            n_ctx_train: m.n_ctx_train,
-            n_expert: m.n_expert,
-            has_vision: m.has_vision,
-            draft_arch: m.draft_arch,
-            preferred_engine: settings?.presets[m.path]?.preferred_engine ?? "auto",
-          });
-        } catch {
-          // ignore
-        }
-      }),
-    );
-    setPlans(map);
+    if (list.length === 0) {
+      setPlans({});
+      return;
+    }
+    try {
+      const plansArr = await gpuPlanBatch(
+        list.map((m) => ({
+          file_size: m.file_size,
+          format_kind: m.format_kind,
+          architecture: m.architecture,
+          n_layers: m.n_layers,
+          n_ctx_train: m.n_ctx_train,
+          n_expert: m.n_expert,
+          has_vision: m.has_vision,
+          draft_arch: m.draft_arch,
+          preferred_engine: settings?.presets[m.path]?.preferred_engine ?? "auto",
+        })),
+      );
+      const map: Record<string, FitPlan> = {};
+      list.forEach((m, i) => {
+        if (plansArr[i]) map[m.path] = plansArr[i];
+      });
+      setPlans(map);
+    } catch {
+      // ignore
+    }
   };
 
   const scan = async (dirs?: string[], extras?: string[]) => {
@@ -200,27 +210,28 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         await scan([], []);
       }
       // 预计算精选目录硬件匹配度
-      const cmap: Record<string, FitPlan> = {};
-      await Promise.all(
-        cat.map(async (c) => {
-          try {
-            cmap[c.id] = await gpuPlanModel({
-              file_size: c.approx_size_bytes,
-              format_kind: c.format_kind,
-              architecture: c.architecture,
-              n_layers: null,
-              n_ctx_train: c.n_ctx_train,
-              n_expert: c.n_expert,
-              has_vision: c.has_vision,
-              draft_arch: c.draft_arch,
-              preferred_engine: "auto",
-            });
-          } catch {
-            // ignore
-          }
-        }),
-      );
-      setCatPlans(cmap);
+      try {
+        const plansArr = await gpuPlanBatch(
+          cat.map((c) => ({
+            file_size: c.approx_size_bytes,
+            format_kind: c.format_kind,
+            architecture: c.architecture,
+            n_layers: null,
+            n_ctx_train: c.n_ctx_train,
+            n_expert: c.n_expert,
+            has_vision: c.has_vision,
+            draft_arch: c.draft_arch,
+            preferred_engine: "auto",
+          })),
+        );
+        const cmap: Record<string, FitPlan> = {};
+        cat.forEach((c, i) => {
+          if (plansArr[i]) cmap[c.id] = plansArr[i];
+        });
+        setCatPlans(cmap);
+      } catch {
+        // ignore
+      }
     })();
   }, []);
 
@@ -339,6 +350,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
     const running = ["starting", "loading", "running"].includes(status?.phase ?? "");
     if (running) await serverRestart();
     else await serverStart();
+    window.dispatchEvent(new Event("radctl-model-changed"));
     return running;
   };
 
@@ -396,27 +408,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         return;
       }
 
-      if (plan.recommended_engine === "kvmem" && plan.kvmem_patch) {
-        const nextSettings: RadctlSettings = {
-          ...s,
-          engine_mode: "kvmem",
-          kvmem: {
-            ...s.kvmem,
-            model_path: m.path,
-            model_name: displayModelName(m.name),
-            ...plan.kvmem_patch,
-          },
-        };
-        await settingsSave(nextSettings);
-        setSettings(nextSettings);
-        await engineSwitchMode("kvmem", false);
-        const running = await startOrRestart();
-        const text = `已智能适配 ${displayModelName(m.name)} → KVMem (budget=${plan.kvmem_patch.budget_tokens}, RAM=${plan.kvmem_patch.host_mib}MiB) 并${running ? "重启" : "启动"}`;
-        setMsg({ ok: true, text });
-        gToast.ok(text);
-        return;
-      }
-
       // standard radiance 路径
       const cfg = await configLoad();
       const ex = extractForm(cfg.yaml);
@@ -450,13 +441,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
       if (applied.errors.length > 0 || !applied.yaml) throw new Error(applied.errors.join("；"));
       await configSave(applied.yaml);
       await engineSwitchMode("standard", false);
-      const nextSettings: RadctlSettings = {
-        ...s,
-        engine_mode: "standard",
-        ...(isKvmemModelSupported(m.architecture, m.path)
-          ? { kvmem: { ...s.kvmem, model_path: m.path } }
-          : {}),
-      };
+      const nextSettings: RadctlSettings = { ...s, engine_mode: "standard" };
       await settingsSave(nextSettings);
       setSettings(nextSettings);
       await loadConfigSlots();
@@ -536,13 +521,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
       const applied = applyForm(cfg.yaml, ex.form, nextForm);
       if (applied.errors.length > 0 || !applied.yaml) throw new Error(applied.errors.join("；"));
       await configSave(applied.yaml);
-      if (isKvmemModelSupported(m.architecture, m.path)) {
-        const nextSettings: RadctlSettings = {
-          ...s,
-          kvmem: { ...s.kvmem, model_path: m.path },
-        };
-        await persistSettings(nextSettings);
-      }
       await loadConfigSlots();
       if (restart) {
         await engineSwitchMode("standard", false);
@@ -575,37 +553,34 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
     try {
       const files = await hfListFiles(repoId);
       setRepoFiles((prev) => ({ ...prev, [repoId]: files }));
-      // 为每个非 mmproj 模型文件并发计算本机 FitPlan 与预估 tok/s
-      const entries = await Promise.all(
-        files
-          .filter((f) => f.kind !== "mmproj" && f.size_bytes > 0)
-          .slice(0, 32)
-          .map(async (f) => {
-            try {
-              const p = await gpuPlanModel({
-                file_size: f.size_bytes,
-                format_kind: f.kind === "rad" ? "rad" : "gguf",
-                architecture: null,
-                n_layers: null,
-                n_ctx_train: null,
-                n_expert: null,
-                has_vision: false,
-                draft_arch: null,
-                preferred_engine: "auto",
-              });
-              return [f.path, p] as const;
-            } catch {
-              return null;
-            }
-          }),
-      );
-      setFilePlans((prev) => {
-        const next = { ...prev };
-        for (const e of entries) {
-          if (e) next[e[0]] = e[1];
-        }
-        return next;
-      });
+      // 为每个非 mmproj 模型文件批量计算本机 FitPlan（一次探测算多模型）
+      const modelFiles = files
+        .filter((f) => f.kind !== "mmproj" && f.size_bytes > 0)
+        .slice(0, 32);
+      try {
+        const plans = await gpuPlanBatch(
+          modelFiles.map((f) => ({
+            file_size: f.size_bytes,
+            format_kind: f.kind === "rad" ? "rad" : "gguf",
+            architecture: null,
+            n_layers: null,
+            n_ctx_train: null,
+            n_expert: null,
+            has_vision: false,
+            draft_arch: null,
+            preferred_engine: "auto",
+          })),
+        );
+        setFilePlans((prev) => {
+          const next = { ...prev };
+          modelFiles.forEach((f, i) => {
+            if (plans[i]) next[f.path] = plans[i];
+          });
+          return next;
+        });
+      } catch {
+        // 评分失败不阻断文件列表展示
+      }
     } catch (e) {
       setRepoFileError((prev) => ({ ...prev, [repoId]: String(e) }));
     } finally {
@@ -643,11 +618,11 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
     }
   };
 
-  const runHfSearch = async () => {
+  const runHfSearch = async (limit = hfLimit) => {
     setHfBusy(true);
     setMsg(null);
     try {
-      const res = await hfSearchModels(hfQuery, hfFormat, 24);
+      const res = await hfSearchModels(hfQuery, hfFormat, limit);
       setHfResults(res);
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
@@ -723,6 +698,23 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
       if (catSort === "size") return a.approx_size_bytes - b.approx_size_bytes;
       if (catSort === "ctx") return b.n_ctx_train - a.n_ctx_train;
       return (pb?.scores?.total ?? -1) - (pa?.scores?.total ?? -1);
+    });
+
+  const filteredModels = models
+    .filter((m) => {
+      if (localFormat !== "all" && m.format_kind !== localFormat) return false;
+      const q = localQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.path.toLowerCase().includes(q) ||
+        (m.architecture ?? "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (localSort === "size") return a.file_size - b.file_size;
+      if (localSort === "name") return a.name.localeCompare(b.name);
+      return (plans[b.path]?.scores?.total ?? -1) - (plans[a.path]?.scores?.total ?? -1);
     });
 
   return (
@@ -810,6 +802,60 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
               >
                 <FolderPlus size={12} /> 新建/添加目录
               </button>
+              <span className="ml-2">HF 来源</span>
+              <Select
+                size="xs"
+                value={
+                  hfCustomDraft !== null
+                    ? "custom"
+                    : settings?.hf_endpoint === "https://hf-mirror.com"
+                      ? "https://hf-mirror.com"
+                      : settings?.hf_endpoint
+                        ? "custom"
+                        : ""
+                }
+                onChange={(v) => {
+                  if (v === "custom") {
+                    setHfCustomDraft(settings?.hf_endpoint ?? "");
+                    return;
+                  }
+                  setHfCustomDraft(null);
+                  persistSettings({ ...(settings ?? ({} as RadctlSettings)), hf_endpoint: v });
+                }}
+                options={[
+                  { value: "", label: "官方 huggingface.co" },
+                  { value: "https://hf-mirror.com", label: "hf-mirror（国内镜像）" },
+                  { value: "custom", label: "自定义…" },
+                ]}
+                className="max-w-[200px]"
+              />
+              {hfCustomDraft !== null && (
+                <>
+                  <input
+                    value={hfCustomDraft}
+                    onChange={(e) => setHfCustomDraft(e.target.value)}
+                    placeholder="https://…"
+                    className="min-w-[180px] flex-1 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-accent/50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const v = hfCustomDraft.trim();
+                      if (!/^https?:\/\//.test(v)) {
+                        gToast.error("自定义镜像地址需以 http:// 或 https:// 开头");
+                        return;
+                      }
+                      persistSettings({ ...(settings ?? ({} as RadctlSettings)), hf_endpoint: v });
+                      setHfCustomDraft(null);
+                      gToast.ok("已应用自定义 HF 镜像源（仅影响新任务）");
+                    }}
+                    className="rounded bg-accent/20 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/30"
+                  >
+                    应用
+                  </button>
+                </>
+              )}
+              <span className="text-[10px] text-slate-500">切换仅影响新任务，HF_ENDPOINT 环境变量优先</span>
             </div>
           )}
         </div>
@@ -967,42 +1013,91 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
             </div>
           </div>
 
-          {models.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-ink-800 bg-ink-900/40 p-8 text-xs text-slate-500">
-              <HardDrive size={28} className="text-ink-700" />
-              <div>未扫描到 .rad 或 .gguf 模型文件</div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setTab("catalog")}
-                  className="rounded bg-accent/20 px-3 py-1 text-accent hover:bg-accent/30"
-                >
-                  去精选目录下载 →
-                </button>
-                <button
-                  onClick={pickSingleFile}
-                  className="rounded bg-ink-800 px-3 py-1 text-slate-300 hover:bg-ink-700"
-                >
-                  浏览本地文件…
-                </button>
+          {models.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  value={localQuery}
+                  onChange={(e) => setLocalQuery(e.target.value)}
+                  placeholder="筛选本地模型名、路径或架构…"
+                  className="w-full rounded border border-ink-700 bg-surface py-1 pl-8 pr-2 text-xs text-slate-200 outline-none focus:border-accent/50"
+                />
               </div>
+              <Select
+                size="xs"
+                value={localFormat}
+                onChange={(v) => setLocalFormat(v as "all" | "rad" | "gguf")}
+                options={[
+                  { value: "all", label: "全部格式" },
+                  { value: "rad", label: "仅 .rad" },
+                  { value: "gguf", label: "仅 .gguf" },
+                ]}
+              />
+              <Select
+                size="xs"
+                value={localSort}
+                onChange={(v) => setLocalSort(v as "score" | "size" | "name")}
+                options={[
+                  { value: "score", label: "按评分" },
+                  { value: "size", label: "按体积" },
+                  { value: "name", label: "按名称" },
+                ]}
+              />
             </div>
+          )}
+
+          {filteredModels.length === 0 ? (
+            <EmptyState
+              icon={<HardDrive size={28} className="text-ink-700" />}
+              className="flex-1 justify-center p-8"
+              action={
+                models.length > 0 ? (
+                  <button
+                    onClick={() => {
+                      setLocalQuery("");
+                      setLocalFormat("all");
+                      setLocalSort("score");
+                    }}
+                    className="rounded bg-ink-800 px-3 py-1 text-slate-300 hover:bg-ink-700"
+                  >
+                    清除筛选
+                  </button>
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setTab("catalog")}
+                      className="rounded bg-accent/20 px-3 py-1 text-accent hover:bg-accent/30"
+                    >
+                      去精选目录下载 →
+                    </button>
+                    <button
+                      onClick={pickSingleFile}
+                      className="rounded bg-ink-800 px-3 py-1 text-slate-300 hover:bg-ink-700"
+                    >
+                      浏览本地文件…
+                    </button>
+                  </div>
+                )
+              }
+            >
+              {models.length === 0
+                ? "未扫描到 .rad 或 .gguf 模型文件"
+                : "没有符合当前筛选的模型（试试清除筛选）"}
+            </EmptyState>
           ) : (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {models.map((m) => {
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {filteredModels.map((m) => {
                 const isGguf = m.format_kind === "gguf";
                 const isStdActive = !isGguf && currentPath === m.path;
-                const isKvBound = !isGguf && settings?.kvmem?.model_path === m.path;
                 const isLlBound = isGguf && settings?.llama?.model_path === m.path;
                 const rawMode = status?.engine_mode ?? settings?.engine_mode;
-                const effMode =
-                  rawMode === "kvmem" ? "kvmem" : rawMode === "llama" ? "llama" : "standard";
+                const effMode = rawMode === "llama" ? "llama" : "standard";
                 const isRunningThis =
                   status?.phase === "running" &&
-                  ((effMode === "kvmem" && isKvBound) ||
-                    (effMode === "llama" && isLlBound) ||
+                  ((effMode === "llama" && isLlBound) ||
                     (effMode === "standard" && isStdActive));
                 const isActive =
-                  (effMode === "kvmem" && isKvBound) ||
                   (effMode === "llama" && isLlBound) ||
                   (effMode === "standard" && isStdActive);
                 const hasPreset = Boolean(settings?.presets[m.path]);
@@ -1039,11 +1134,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                           {isStdActive && (
                             <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                               标准 · {activeSlot}
-                            </span>
-                          )}
-                          {isKvBound && (
-                            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                              KVMem 绑定
                             </span>
                           )}
                           {isLlBound && (
@@ -1192,7 +1282,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                           <PresetSelect
                             label="preferred_engine"
                             value={draftPreset.preferred_engine ?? ""}
-                            options={isGguf ? ["llama"] : ["standard", "kvmem"]}
+                            options={isGguf ? ["llama"] : ["standard"]}
                             onChange={(v) =>
                               setDraftPreset({ ...draftPreset, preferred_engine: v || null })
                             }
@@ -1363,7 +1453,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {filteredCatalog.map((c) => {
               const plan = catPlans[c.id];
               const isExp = expandedRepo === c.repo_id;
@@ -1509,12 +1599,25 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 ]}
               />
               <button
-                onClick={runHfSearch}
+                onClick={() => runHfSearch()}
                 disabled={hfBusy}
                 className="flex items-center gap-1 rounded bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40"
               >
                 <Search size={12} /> {hfBusy ? "搜索中…" : "搜索"}
               </button>
+              {hfResults.length > 0 && hfLimit < 50 && (
+                <button
+                  onClick={() => {
+                    const next = Math.min(50, hfLimit + 24);
+                    setHfLimit(next);
+                    runHfSearch(next);
+                  }}
+                  disabled={hfBusy}
+                  className="rounded bg-ink-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-ink-700 disabled:opacity-40"
+                >
+                  加载更多（当前 {hfLimit} 条）
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 border-t border-ink-800 pt-2">
               <Link2 size={13} className="text-slate-500" />
@@ -1540,7 +1643,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
               <div>输入关键词搜索 Hugging Face，或直接粘贴 owner/repo 自由挑选任意 .rad / .gguf 量化文件。</div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {hfResults.map((r) => {
                 const isExp = expandedRepo === r.repo_id;
                 return (

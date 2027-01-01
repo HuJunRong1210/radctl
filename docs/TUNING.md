@@ -9,7 +9,7 @@
 `rad-tune` 会按当前模型的算子几何形状（`head_dim` / `gqa` / `max_ctx` / `kv_dtype` 等）对本机 GPU 跑一次计时选优，约 30–90 秒，**每个模型只需跑一次**，结果写入 `~/.local/share/radiance-home/tune/<arch>-<gpu>.tune`（无需 `sudo`）。
 
 ```bash
-# 运行前请先停止正在运行的 radiance / radiance-kvmem-server
+# 运行前请先停止正在运行的 radiance
 # （也可在 radctl「调优诊断」页一键点击运行）
 rad-tune \
   --home ~/.local/share/radiance-home \
