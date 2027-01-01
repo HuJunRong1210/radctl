@@ -18,7 +18,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  catalogList,
   configLoad,
   configSave,
   diskFreeSpace,
@@ -40,7 +39,6 @@ import {
   serverStart,
   settingsLoad,
   settingsSave,
-  type CatalogModel,
   type DownloadTask,
   type FitPlan,
   type HfFileInfo,
@@ -58,12 +56,13 @@ import {
   fmtBytes,
   fmtEta,
   fmtNum,
+  normalizeEngineMode,
   verdictBadgeCls,
 } from "../lib/format";
 import { EmptyState, Select } from "../components/ui";
 import { useToast } from "../components/Toast";
 
-type TabId = "local" | "catalog" | "hf";
+type TabId = "local" | "hf";
 
 interface Props {
   status: ServerStatus | null;
@@ -95,13 +94,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   const [dlDir, setDlDir] = useState("");
   const [freeBytes, setFreeBytes] = useState<number | null>(null);
 
-  // 精选目录
-  const [catalog, setCatalog] = useState<CatalogModel[]>([]);
-  const [catFilter, setCatFilter] = useState<"all" | "rad" | "gguf">("all");
-  const [catUseCase, setCatUseCase] = useState<"all" | "code" | "reason" | "vision" | "light">("all");
-  const [catSort, setCatSort] = useState<"score" | "speed" | "size" | "ctx">("score");
-  const [catSearch, setCatSearch] = useState("");
-  const [catPlans, setCatPlans] = useState<Record<string, FitPlan>>({});
   const [filePlans, setFilePlans] = useState<Record<string, FitPlan>>({});
 
   // HF 搜索与仓库文件展开
@@ -189,12 +181,10 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
 
   useEffect(() => {
     (async () => {
-      const [s, cat, dls] = await Promise.all([
+      const [s, dls] = await Promise.all([
         settingsLoad().catch(() => null),
-        catalogList().catch(() => [] as CatalogModel[]),
         downloadList().catch(() => [] as DownloadTask[]),
       ]);
-      setCatalog(cat);
       setDownloads(dls);
       if (s) {
         setSettings(s);
@@ -208,29 +198,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
       } else {
         await loadConfigSlots();
         await scan([], []);
-      }
-      // 预计算精选目录硬件匹配度
-      try {
-        const plansArr = await gpuPlanBatch(
-          cat.map((c) => ({
-            file_size: c.approx_size_bytes,
-            format_kind: c.format_kind,
-            architecture: c.architecture,
-            n_layers: null,
-            n_ctx_train: c.n_ctx_train,
-            n_expert: c.n_expert,
-            has_vision: c.has_vision,
-            draft_arch: c.draft_arch,
-            preferred_engine: "auto",
-          })),
-        );
-        const cmap: Record<string, FitPlan> = {};
-        cat.forEach((c, i) => {
-          if (plansArr[i]) cmap[c.id] = plansArr[i];
-        });
-        setCatPlans(cmap);
-      } catch {
-        // ignore
       }
     })();
   }, []);
@@ -674,32 +641,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
   const activeDownloads = downloads.filter((d) =>
     ["queued", "downloading", "verifying"].includes(d.status),
   );
-  const filteredCatalog = catalog
-    .filter((c) => {
-      if (catFilter !== "all" && c.format_kind !== catFilter) return false;
-      const hay = `${c.category} ${c.tags.join(" ")} ${c.description}`.toLowerCase();
-      if (catUseCase === "code" && !(hay.includes("代码") || hay.includes("coder") || hay.includes("主力"))) return false;
-      if (catUseCase === "reason" && !(hay.includes("推理") || hay.includes("moe") || hay.includes("高质量"))) return false;
-      if (catUseCase === "vision" && !c.has_vision) return false;
-      if (catUseCase === "light" && c.approx_size_bytes > 10 * 1024 ** 3) return false;
-      const q = catSearch.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        c.display_name.toLowerCase().includes(q) ||
-        c.repo_id.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q) ||
-        c.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    })
-    .sort((a, b) => {
-      const pa = catPlans[a.id];
-      const pb = catPlans[b.id];
-      if (catSort === "speed") return (pb?.est_tps ?? -1) - (pa?.est_tps ?? -1);
-      if (catSort === "size") return a.approx_size_bytes - b.approx_size_bytes;
-      if (catSort === "ctx") return b.n_ctx_train - a.n_ctx_train;
-      return (pb?.scores?.total ?? -1) - (pa?.scores?.total ?? -1);
-    });
-
   const filteredModels = models
     .filter((m) => {
       if (localFormat !== "all" && m.format_kind !== localFormat) return false;
@@ -724,9 +665,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         <div className="flex rounded-md bg-ink-800 p-0.5 text-xs">
           <TabBtn active={tab === "local"} onClick={() => setTab("local")}>
             本地模型 ({models.length})
-          </TabBtn>
-          <TabBtn active={tab === "catalog"} onClick={() => setTab("catalog")}>
-            精选目录 ({catalog.length})
           </TabBtn>
           <TabBtn active={tab === "hf"} onClick={() => setTab("hf")}>
             Hugging Face 搜索
@@ -877,7 +815,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 : 0;
             const active = ["queued", "downloading", "verifying"].includes(d.status);
             return (
-              <div key={d.id} className="rounded border border-ink-800 bg-[#0a0e18] p-2 text-[11px]">
+              <div key={d.id} className="rounded border border-ink-800 bg-surface-panel p-2 text-[11px]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="truncate font-mono text-slate-200">{d.file_name}</span>
                   <span
@@ -1001,7 +939,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                   onChange={(e) => setNewDir(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addDirManual()}
                   placeholder="手动添加目录路径…"
-                  className="w-52 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-accent/50"
+                  className="w-52 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-accent/50"
                 />
                 <button
                   onClick={addDirManual}
@@ -1066,10 +1004,10 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 ) : (
                   <div className="flex gap-2">
                     <button
-                      onClick={() => setTab("catalog")}
+                      onClick={() => setTab("hf")}
                       className="rounded bg-accent/20 px-3 py-1 text-accent hover:bg-accent/30"
                     >
-                      去精选目录下载 →
+                      去 Hugging Face 搜索 →
                     </button>
                     <button
                       onClick={pickSingleFile}
@@ -1092,7 +1030,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 const isStdActive = !isGguf && currentPath === m.path;
                 const isLlBound = isGguf && settings?.llama?.model_path === m.path;
                 const rawMode = status?.engine_mode ?? settings?.engine_mode;
-                const effMode = rawMode === "llama" ? "llama" : "standard";
+                const effMode = normalizeEngineMode(rawMode);
                 const isRunningThis =
                   status?.phase === "running" &&
                   ((effMode === "llama" && isLlBound) ||
@@ -1191,7 +1129,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
 
                     {/* 硬件自适应评估结果条 */}
                     {plan && (
-                      <div className="mt-2.5 rounded border border-ink-800 bg-[#0a0e18] px-2.5 py-1.5 text-[11px]">
+                      <div className="mt-2.5 rounded border border-ink-800 bg-surface-panel px-2.5 py-1.5 text-[11px]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeCls(plan.verdict)}`}>
                             {plan.verdict_label}
@@ -1252,7 +1190,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
 
                     {/* 内联专属预设编辑 */}
                     {editing && (
-                      <div className="mt-3 rounded border border-ink-800 bg-[#0a0e18] p-2.5">
+                      <div className="mt-3 rounded border border-ink-800 bg-surface-panel p-2.5">
                         <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
                           <span>切换此模型时自动应用的参数（留空 = 不覆盖）</span>
                           <div className="flex gap-1.5">
@@ -1386,193 +1324,6 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
         </>
       )}
 
-      {/* ---------- Tab 2: 精选目录 ---------- */}
-      {tab === "catalog" && (
-        <>
-          <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-ink-800 bg-ink-900 p-3 text-xs">
-            <div className="flex rounded bg-ink-800 p-0.5 text-[11px]">
-              {(
-                [
-                  ["all", "全部"],
-                  ["gguf", "GGUF · 全 AMD 通用"],
-                  ["rad", "RAD · RDNA4 极速"],
-                ] as const
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setCatFilter(k)}
-                  className={`rounded px-2 py-0.5 ${
-                    catFilter === k ? "bg-ink-600 text-white" : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap rounded bg-ink-800 p-0.5 text-[11px]">
-              {(
-                [
-                  ["all", "全用途"],
-                  ["code", "代码"],
-                  ["reason", "推理"],
-                  ["vision", "多模态"],
-                  ["light", "轻量"],
-                ] as const
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => setCatUseCase(k)}
-                  className={`rounded px-2 py-0.5 ${
-                    catUseCase === k ? "bg-accent/25 text-accent" : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-            <Select
-              size="xs"
-              value={catSort}
-              onChange={(v) => setCatSort(v as "score" | "speed" | "size" | "ctx")}
-              options={[
-                { value: "score", label: "按综合评分" },
-                { value: "speed", label: "按预估速度" },
-                { value: "size", label: "按体积升序" },
-                { value: "ctx", label: "按上下文" },
-              ]}
-              className="w-28"
-            />
-            <div className="relative flex-1 min-w-[180px]">
-              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
-              <input
-                value={catSearch}
-                onChange={(e) => setCatSearch(e.target.value)}
-                placeholder="筛选精选模型名、架构或标签…"
-                className="w-full rounded border border-ink-700 bg-[#070b12] py-1 pl-8 pr-2 text-xs text-slate-200 outline-none focus:border-accent/50"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {filteredCatalog.map((c) => {
-              const plan = catPlans[c.id];
-              const isExp = expandedRepo === c.repo_id;
-              const files = repoFiles[c.repo_id];
-              return (
-                <div key={c.id} className="rounded-lg border border-ink-800 bg-ink-900 p-3.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-slate-100" title={c.display_name}>
-                          {c.display_name}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                            c.format_kind === "gguf"
-                              ? "bg-ok/15 text-ok"
-                              : "bg-accent/15 text-accent"
-                          }`}
-                        >
-                          {c.format_kind.toUpperCase()}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">{c.repo_id}</div>
-                    </div>
-                    {plan && (
-                      <span
-                        className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium ${verdictBadgeCls(plan.verdict)}`}
-                        title={plan.reason}
-                      >
-                        {plan.verdict_label}
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="mt-2 text-xs text-slate-400">{c.description}</p>
-
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-                    <Tag label={`约 ${fmtBytes(c.approx_size_bytes)}`} />
-                    <Tag label={c.quant} />
-                    <Tag label={c.category} />
-                    <Tag label={c.min_tier_label} accent />
-                    {c.has_vision && <Tag label="视觉" ok />}
-                    {c.draft_arch && <Tag label={c.draft_arch} ok />}
-                  </div>
-
-                  {plan && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-ink-800/80 bg-[#070b12] px-2 py-1.5 text-[10px]">
-                      <span className="font-mono font-semibold text-slate-100">
-                        综合 {plan.scores.total}
-                      </span>
-                      {plan.est_tps != null && (
-                        <span className="font-mono text-ok">
-                          估算 ~{plan.est_tps.toFixed(0)} t/s
-                        </span>
-                      )}
-                      <span className="text-slate-400">
-                        适配 <b className="font-mono text-slate-200">{plan.scores.fit}</b>
-                      </span>
-                      <span className="text-slate-400">
-                        速度 <b className="font-mono text-slate-200">{plan.scores.speed}</b>
-                      </span>
-                      <span className="text-slate-400">
-                        质量 <b className="font-mono text-slate-200">{plan.scores.quality}</b>
-                      </span>
-                      <span className="text-slate-400">
-                        上下文 <b className="font-mono text-slate-200">{plan.scores.context}</b>
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    {c.file_name && (
-                      <button
-                        onClick={() =>
-                          triggerDownload({
-                            repoId: c.repo_id,
-                            fileName: c.file_name!,
-                            url: `https://huggingface.co/${c.repo_id}/resolve/main/${c.file_name}`,
-                            expectedSize: c.approx_size_bytes,
-                            sha256: c.sha256,
-                          })
-                        }
-                        className="flex items-center gap-1 rounded bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30"
-                      >
-                        <Download size={12} /> 一键下载
-                      </button>
-                    )}
-                    <button
-                      onClick={() => toggleRepoFiles(c.repo_id)}
-                      className="flex items-center gap-1 rounded bg-ink-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-ink-700"
-                    >
-                      <FileSearch size={12} /> {isExp ? "收起文件" : "查看文件 / 选量化"}
-                    </button>
-                  </div>
-
-                  {isExp && (
-                    <RepoFilesPanel
-                      loading={repoFilesLoading === c.repo_id}
-                      error={repoFileError[c.repo_id]}
-                      files={files}
-                      filePlans={filePlans}
-                      onDownload={(f) =>
-                        triggerDownload({
-                          repoId: f.repo_id,
-                          fileName: f.file_name,
-                          url: f.download_url,
-                          expectedSize: f.size_bytes,
-                          sha256: f.sha256,
-                        })
-                      }
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-
       {/* ---------- Tab 3: Hugging Face 搜索 ---------- */}
       {tab === "hf" && (
         <>
@@ -1585,7 +1336,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                   onChange={(e) => setHfQuery(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && runHfSearch()}
                   placeholder="搜索 Hugging Face 模型（如 qwen3、gemma4、deepseek、coder）…"
-                  className="w-full rounded border border-ink-700 bg-[#070b12] py-1.5 pl-8 pr-2 text-xs text-slate-200 outline-none focus:border-accent/50"
+                  className="w-full rounded border border-ink-700 bg-surface py-1.5 pl-8 pr-2 text-xs text-slate-200 outline-none focus:border-accent/50"
                 />
               </div>
               <Select
@@ -1626,7 +1377,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
                 onChange={(e) => setCustomInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleCustomRepoOrUrl()}
                 placeholder="或直接粘贴 HF 仓库名（owner/repo）或模型直链（https://…）"
-                className="min-w-[240px] flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-accent/50"
+                className="min-w-[240px] flex-1 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-accent/50"
               />
               <button
                 onClick={handleCustomRepoOrUrl}
@@ -1647,7 +1398,7 @@ export default function ModelsPage({ status, onGoConfig }: Props) {
               {hfResults.map((r) => {
                 const isExp = expandedRepo === r.repo_id;
                 return (
-                  <div key={r.repo_id} className="rounded-lg border border-ink-800 bg-ink-900 p-3.5">
+                  <div key={r.repo_id} className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="truncate font-mono text-sm font-semibold text-slate-100">
@@ -1728,13 +1479,13 @@ function RepoFilesPanel({
   onDownload: (f: HfFileInfo) => void;
 }) {
   if (loading) {
-    return <div className="mt-2.5 rounded bg-[#0a0e18] p-2 text-[11px] text-slate-400">正在从 Hugging Face 读取文件列表…</div>;
+    return <div className="mt-2.5 rounded bg-surface-panel p-2 text-[11px] text-slate-400">正在从 Hugging Face 读取文件列表…</div>;
   }
   if (error) {
     return <div className="mt-2.5 rounded bg-err/10 p-2 text-[11px] text-err">{error}</div>;
   }
   if (!files || files.length === 0) {
-    return <div className="mt-2.5 rounded bg-[#0a0e18] p-2 text-[11px] text-slate-500">该仓库中未发现 .rad 或 .gguf 文件。</div>;
+    return <div className="mt-2.5 rounded bg-surface-panel p-2 text-[11px] text-slate-500">该仓库中未发现 .rad 或 .gguf 文件。</div>;
   }
   let bestPath: string | null = null;
   let bestScore = -1;
@@ -1747,7 +1498,7 @@ function RepoFilesPanel({
     }
   }
   return (
-    <div className="mt-2.5 max-h-60 space-y-1 overflow-auto rounded border border-ink-800 bg-[#0a0e18] p-2">
+    <div className="mt-2.5 max-h-60 space-y-1 overflow-auto rounded border border-ink-800 bg-surface-panel p-2">
       {files.map((f) => {
         const fp = filePlans[f.path];
         const isBest = bestPath === f.path && bestScore > 0;
@@ -1816,7 +1567,7 @@ function TabBtn({
     <button
       onClick={onClick}
       className={`rounded px-2.5 py-1 font-medium transition-colors ${
-        active ? "bg-ink-600 text-white" : "text-slate-400 hover:text-slate-200"
+        active ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
       }`}
     >
       {children}
@@ -1893,7 +1644,7 @@ function PresetNum({
           onChange(s === "" ? null : Number(s));
         }}
         placeholder="留空"
-        className="rounded border border-ink-700 bg-[#070b12] px-1.5 py-1 font-mono text-[11px] text-slate-200 outline-none placeholder:text-slate-700"
+        className="rounded border border-ink-700 bg-surface px-1.5 py-1 font-mono text-[11px] text-slate-200 outline-none placeholder:text-slate-700"
       />
     </label>
   );

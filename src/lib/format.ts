@@ -1,4 +1,4 @@
-import type { DiagFinding, ModelPreset } from "./ipc";
+import type { DiagFinding, EngineMode, ModelPreset } from "./ipc";
 
 export function fmtBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -30,21 +30,13 @@ export function displayModelName(pathOrName: string | null | undefined): string 
 
 export function fmtEta(secs: number | null | undefined): string {
   if (secs == null || !Number.isFinite(secs) || secs <= 0) return "—";
-  if (secs < 60) return `${Math.round(secs)}s`;
-  const m = Math.floor(secs / 60);
-  const s = Math.round(secs % 60);
-  if (m < 60) return `${m}m${s.toString().padStart(2, "0")}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h${(m % 60).toString().padStart(2, "0")}m`;
-}
-
-export function engineLabel(mode: string | undefined): string {
-  switch (mode) {
-    case "llama":
-      return "llama-server";
-    default:
-      return "标准 · Radiance";
-  }
+  const total = Math.round(secs);
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  if (h > 0) return `${h}h${m.toString().padStart(2, "0")}m`;
+  return `${m}m${sec.toString().padStart(2, "0")}s`;
 }
 
 export function verdictBadgeCls(verdict: string): string {
@@ -83,7 +75,8 @@ export function buildCtxQuickValues(
         ? nCtxTrain
         : 262144;
   const filtered = candidates.filter((c) => c.value <= limit);
-  return filtered.length > 0 ? filtered.slice(-3) : [candidates[0]];
+  // 上限小于最小档位时不强行回退到 32K（会超上限），如实返回空。
+  return filtered.slice(-3);
 }
 
 export function parseCardList(raw: string | undefined): number[] {
@@ -92,8 +85,8 @@ export function parseCardList(raw: string | undefined): number[] {
   if (!cleaned || cleaned.toLowerCase() === "all") return [];
   return cleaned
     .split(",")
-    .map((s) => Number(s))
-    .filter((n) => Number.isInteger(n) && n >= 0);
+    .filter((seg) => /^\d+$/.test(seg.trim()))
+    .map((s) => Number(s));
 }
 
 export function formatCardList(nums: number[]): string {
@@ -130,9 +123,9 @@ export function applyPresetToModelFields(
     next["cards"] = formatCardList(preset.cards);
   }
   // 切换回非分层模型（preset 未指定 ngram/placement/host-pool）时，避免残留上一模型的分层键
-  if (preset.ngram_placement === null) delete next["ngram-placement"];
-  if (preset.placement === null) delete next["placement"];
-  if (preset.host_pool_mib === null) delete next["host-pool-mib"];
+  if (preset.ngram_placement == null) delete next["ngram-placement"];
+  if (preset.placement == null) delete next["placement"];
+  if (preset.host_pool_mib == null) delete next["host-pool-mib"];
   return next;
 }
 
@@ -206,4 +199,9 @@ export function translateFinding(f: DiagFinding): {
         ? rawMsg
         : rawTitle;
   return { severity, topic, title, detail, suggestion };
+}
+
+/** 引擎模式归一化：仅 "llama" 视为 llama，其余一律 standard（与后端 normalize_engine_mode 对齐）。 */
+export function normalizeEngineMode(mode: string | undefined): EngineMode {
+  return mode === "llama" ? "llama" : "standard";
 }

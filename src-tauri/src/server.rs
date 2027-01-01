@@ -17,6 +17,14 @@ pub struct ServerManager {
     config: String,
 }
 
+/// /metrics 上一轮采样（unix 秒 + 累计计数器），用于差分算出 tok/s 速率。
+#[derive(Clone, Copy, Debug)]
+pub struct MetricsSample {
+    pub at: f64,
+    pub prompt: f64,
+    pub generation: f64,
+}
+
 struct Inner {
     phase: Phase,
     pid: Option<u32>,
@@ -24,6 +32,7 @@ struct Inner {
     error: Option<String>,
     started_at: Option<f64>,
     last_health: Option<HealthPayload>,
+    metrics_prev: Option<MetricsSample>,
     host: String,
     port: u16,
     engine_mode: String,
@@ -87,6 +96,30 @@ fn split_shell_args(raw: &str) -> Vec<String> {
     out
 }
 
+/// 检查字符串中是否存在未闭合的引号（与 split_shell_args 使用相同的引号状态机）。
+fn has_unclosed_quote(raw: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        }
+    }
+    quote.is_some()
+}
+
 /// 启动前参数预检：非法枚举、tensor_split 之和、ubatch>batch、重复关键标志等
 /// 在 spawn 前即报错，避免只靠日志事后发现。
 fn validate_llama_settings(ll: &LlamaSettings) -> Result<(), String> {
@@ -125,6 +158,12 @@ fn validate_llama_settings(ll: &LlamaSettings) -> Result<(), String> {
     if !(1..=65535).contains(&ll.port) {
         return Err(format!("端口须在 1..=65535，当前为 {}", ll.port));
     }
+    if ll.host.trim().is_empty() || (ll.host.contains(':') && !ll.host.trim_start().starts_with('[')) {
+        return Err(format!("host 须为 IP 或域名且不含端口，当前为 {:?}", ll.host));
+    }
+    if ll.n_gpu_layers < -1 {
+        return Err(format!("n_gpu_layers 须不小于 -1，当前为 {}", ll.n_gpu_layers));
+    }
     if ll.ubatch_size.max(32) > ll.batch_size.max(64) {
         return Err(format!(
             "ubatch_size({}) 不应大于 batch_size({})",
@@ -135,12 +174,17 @@ fn validate_llama_settings(ll: &LlamaSettings) -> Result<(), String> {
         return Err(format!("视觉投影器文件不存在: {}", ll.mmproj_path));
     }
     if !ll.extra_args.trim().is_empty() {
+        if has_unclosed_quote(&ll.extra_args) {
+            return Err("extra_args 中存在未闭合的引号".into());
+        }
         const DUP_FLAGS: [&str; 12] = [
             "-m", "--model", "-c", "--ctx-size", "--port", "-b", "-ub", "-ngl", "--split-mode",
             "--tensor-split", "-ctk", "-ctv",
         ];
         for tok in split_shell_args(&ll.extra_args) {
-            if DUP_FLAGS.contains(&tok.as_str()) {
+            // 含等号形式（如 --port=9000）同样视为重复关键标志。
+            let head = tok.split('=').next().unwrap_or("");
+            if DUP_FLAGS.contains(&head) {
                 return Err(format!("extra_args 中重复设置了关键标志 {tok}，请只在上方字段配置"));
             }
         }
@@ -319,15 +363,20 @@ fn read_addr_from_yaml(config: &str) -> (String, u16) {
         .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
         .map(|v| {
             let server = v.get("server");
+            // host 含未加括号的冒号（即误把端口写进了 host）时回退默认，避免生成非法 URL。
             let host = server
                 .and_then(|s| s.get("host"))
                 .and_then(|h| h.as_str())
+                .filter(|h| !h.trim().is_empty() && !(h.contains(':') && !h.trim_start().starts_with('[')))
                 .unwrap_or("127.0.0.1")
                 .to_string();
+            // 端口越界（如 99999 / 65536）不再 as u16 截断，回退默认 8000。
             let port = server
                 .and_then(|s| s.get("port"))
                 .and_then(|p| p.as_u64())
-                .unwrap_or(8000) as u16;
+                .filter(|p| (1..=65535).contains(p))
+                .map(|p| p as u16)
+                .unwrap_or(8000);
             (host, port)
         })
         .unwrap_or_else(|| ("127.0.0.1".into(), 8000))
@@ -401,6 +450,7 @@ impl ServerManager {
                 error: None,
                 started_at: None,
                 last_health: None,
+                metrics_prev: None,
                 host,
                 port,
                 engine_mode,
@@ -451,6 +501,14 @@ impl ServerManager {
 
     pub fn binary_path(&self) -> &str {
         &self.bin
+    }
+
+    pub fn metrics_prev(&self) -> Option<MetricsSample> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).metrics_prev
+    }
+
+    pub fn set_metrics_prev(&self, sample: Option<MetricsSample>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).metrics_prev = sample;
     }
 
     pub fn status(&self) -> ServerStatus {
@@ -1168,5 +1226,56 @@ mod tests {
         let found = list_arch_prefixes(&dir.display().to_string());
         assert_eq!(found, vec!["qwen35".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::models::LlamaSettings;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn split_args_space_roundtrip(tokens in proptest::collection::vec("[a-zA-Z0-9_-]{1,8}", 1..6)) {
+            let raw = tokens.join(" ");
+            prop_assert_eq!(split_shell_args(&raw), tokens);
+        }
+
+        #[test]
+        fn unclosed_quote_detected(s in "[^\"\\\\']*") {
+            // s 不含引号/反斜杠时，恰好一个开引号必检出，补一个闭引号后必不检出
+            let unclosed = format!("--x \"{}", s);
+            let closed = format!("--x \"{}\"", s);
+            prop_assert!(has_unclosed_quote(&unclosed));
+            prop_assert!(!has_unclosed_quote(&closed));
+        }
+
+        #[test]
+        fn validate_rejects_bad_llama(n_gpu_layers in -100i32..-1) {
+            let ll = LlamaSettings { n_gpu_layers, ..Default::default() };
+            prop_assert!(validate_llama_settings(&ll).is_err());
+        }
+
+        #[test]
+        fn validate_rejects_host_with_port(p in 1u16..=65535) {
+            let ll = LlamaSettings {
+                host: format!("127.0.0.1:{p}"),
+                ..Default::default()
+            };
+            prop_assert!(validate_llama_settings(&ll).is_err());
+        }
+
+        #[test]
+        fn validate_rejects_tensor_split_sum(sum in 1u32..200u32) {
+            if sum == 100 {
+                return Ok(());
+            }
+            let ll = LlamaSettings {
+                tensor_split: format!("{sum},0"),
+                ..Default::default()
+            };
+            prop_assert!(validate_llama_settings(&ll).is_err());
+        }
     }
 }

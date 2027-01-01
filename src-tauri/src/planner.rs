@@ -169,7 +169,8 @@ fn compute_scores_and_tps(
                 num.parse::<f64>().ok().map(|v| v * g.link_width.unwrap_or(0) as f64)
             });
             let link_factor = match link_gbps {
-                Some(v) if v > 0.0 => (v / 32_000.0).clamp(0.4, 1.0),
+                // v 为 GT/s × 链路宽度；16 GT/s × 16 宽为全速参考（256），折算恒落在 [0.4, 1.0]。
+                Some(v) if v > 0.0 => (v / 256.0).clamp(0.4, 1.0),
                 _ => 0.55,
             };
             bw += estimate_gpu_bw_gbps(g) * link_factor;
@@ -286,6 +287,8 @@ pub fn pick_effective_gpus(gpus: &[GpuInfo], selected_indices: &[u32]) -> Vec<Gp
         if !filtered.is_empty() {
             return filtered;
         }
+        // 显式选择全部不命中时不再静默回退全部独显：返回空，交由上层按无 GPU 处理。
+        return Vec::new();
     }
     let dgpu: Vec<GpuInfo> = gpus.iter().filter(|g| !g.is_apu).cloned().collect();
     if !dgpu.is_empty() {
@@ -304,11 +307,8 @@ pub fn effective_gpu_mem_bytes(g: &GpuInfo, sys_mem_total: u64) -> u64 {
         } else {
             pool
         };
-        if pool > 0 {
-            pool.min(safe_sys.max(g.vram_total))
-        } else {
-            safe_sys
-        }
+        // 池为 0（VRAM 与 GTT 均未上报）时不再按系统内存兜底，避免高估可用显存
+        pool.min(safe_sys)
     } else {
         g.vram_total
     }
@@ -375,7 +375,8 @@ fn best_llama_backend(gpus: &[GpuInfo]) -> String {
 /// 用于按真实 KV 预算反推上下文上限，避免固定档位推荐本身就 OOM。
 fn kv_bytes_per_token(n_layers: u64, kv_dtype: &str) -> u64 {
     let bpe: u64 = match kv_dtype {
-        "f16" | "f32" => 2,
+        "f16" => 2,
+        "f32" => 4,
         "q8_0" | "i8" | "q4_0" | "i4r" => 1, // 4-bit 打包后约 0.5 字节/元素，取 1 保守
         _ => 2,
     };
@@ -385,8 +386,12 @@ fn kv_bytes_per_token(n_layers: u64, kv_dtype: &str) -> u64 {
 /// 在 KV 预算与训练上限内取最大档位上下文：先按预算算可容纳 token，再与 n_ctx_train 求 min。
 fn ctx_by_kv_budget(budget_bytes: u64, n_layers: u64, kv_dtype: &str, train_ctx: u64) -> u64 {
     let per = kv_bytes_per_token(n_layers, kv_dtype).max(1);
-    let by_budget = budget_bytes / per;
-    round_ctx_down(by_budget.min(train_ctx.max(4096)))
+    let cap = (budget_bytes / per).min(train_ctx);
+    // 预算或训练上限不足一个最小档位时不强行抬到 4096（会 OOM 或超训练上限），如实返回上限本身。
+    if cap < 4096 {
+        return cap;
+    }
+    round_ctx_down(cap)
 }
 
 fn round_ctx_down(tokens: u64) -> u64 {
@@ -1047,5 +1052,81 @@ mod tests {
         let plan = plan_model_fit(&inp, &[apu], &[], 128 * GIB, 110 * GIB);
         assert_eq!(plan.verdict, "apu_unified");
         assert_eq!(plan.llama_patch.unwrap().n_gpu_layers, -1);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn gpu(index: u32, vram_gib: u64, gtt_gib: u64, is_apu: bool) -> GpuInfo {
+        GpuInfo {
+            index,
+            drm: String::new(),
+            bdf: String::new(),
+            pci_id: String::new(),
+            name: String::new(),
+            gfx: Some("gfx1201".into()),
+            arch_family: "RDNA4".into(),
+            vram_total: vram_gib * GIB,
+            vram_used: 0,
+            vram_visible: vram_gib * GIB,
+            gtt_total: gtt_gib * GIB,
+            gtt_used: 0,
+            is_apu,
+            rebar_on: true,
+            link_speed: Some("16 GT/s".into()),
+            link_width: Some(16),
+            temp_c: None,
+            power_w: None,
+            radiance_native: true,
+            rocm_override_hint: None,
+            recommended_backend: "rocm".into(),
+            mocked: false,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn kv_dtype_ordering(n_layers in 1u64..200) {
+            prop_assert!(kv_bytes_per_token(n_layers, "f32") == 2 * kv_bytes_per_token(n_layers, "f16"));
+            prop_assert!(kv_bytes_per_token(n_layers, "f16") >= kv_bytes_per_token(n_layers, "q8_0"));
+            prop_assert!(kv_bytes_per_token(n_layers, "q8_0") >= kv_bytes_per_token(n_layers, "q4_0"));
+        }
+
+        #[test]
+        fn ctx_budget_monotonic_and_capped(budget in 0u64..=64 * GIB, train in 0u64..=262144, layers in 1u64..128) {
+            let a = ctx_by_kv_budget(budget, layers, "f16", train);
+            let b = ctx_by_kv_budget(budget.saturating_add(1), layers, "f16", train);
+            prop_assert!(a <= b);
+            prop_assert!(a <= train);
+        }
+
+        #[test]
+        fn tensor_split_sums_to_100(vrams in proptest::collection::vec(1u64..64, 2..=8)) {
+            let gpus: Vec<GpuInfo> = vrams.iter().enumerate().map(|(i, v)| gpu(i as u32, *v, 0, false)).collect();
+            let out = compute_tensor_split(&gpus, 64 * GIB);
+            if !out.is_empty() {
+                let parts: Vec<u64> = out.split(',').map(|p| p.parse().unwrap()).collect();
+                prop_assert_eq!(parts.len(), gpus.len());
+                prop_assert_eq!(parts.iter().sum::<u64>(), 100);
+                prop_assert!(parts.iter().all(|p| *p <= 100));
+            }
+        }
+
+        #[test]
+        fn apu_mem_never_exceeds_78pct_sys(vram in 0u64..64, gtt in 0u64..128, sys in 1u64..128) {
+            let g = gpu(0, vram, gtt, true);
+            let eff = effective_gpu_mem_bytes(&g, sys * GIB);
+            prop_assert!((eff as f64) <= sys as f64 * GIB as f64 * 0.78 + 1.0);
+            prop_assert!(eff <= (vram + gtt) * GIB);
+        }
+
+        #[test]
+        fn invalid_selection_returns_empty(idx in 100u32..1000) {
+            let gpus = vec![gpu(0, 16, 0, false), gpu(1, 24, 0, false)];
+            prop_assert!(pick_effective_gpus(&gpus, &[idx]).is_empty());
+        }
     }
 }

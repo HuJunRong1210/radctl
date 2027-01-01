@@ -114,7 +114,7 @@ export default function ConfigForm({
   );
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-[#0a0e18] p-3">
+    <div className="min-h-0 flex-1 overflow-auto bg-surface-panel p-3">
       <div className="flex flex-col gap-3">
         <Section
           title="服务器"
@@ -156,7 +156,7 @@ export default function ConfigForm({
           unknowns={unknowns["memory"]}
         >
           {gpus.length > 0 && (
-            <div className="mb-3 rounded border border-ink-800 bg-[#0a0e18] p-2.5">
+            <div className="mb-3 rounded border border-ink-800 bg-surface-panel p-2.5">
               <div className="mb-1.5 flex items-center gap-2 text-[11px] text-slate-400">
                 <span>GPU 显卡勾选（自动写入 cards）</span>
                 {gpus.some((g) => g.mocked) && (
@@ -184,7 +184,7 @@ export default function ConfigForm({
                       className={`rounded border px-2.5 py-1.5 text-[11px] transition-colors ${
                         selected
                           ? "border-accent/60 bg-accent/10 text-slate-100"
-                          : "border-ink-700 bg-[#070b12] text-slate-400 hover:border-ink-600"
+                          : "border-ink-700 bg-surface text-slate-400 hover:border-ink-600"
                       }`}
                     >
                       <span>
@@ -231,7 +231,7 @@ export default function ConfigForm({
               return (
                 <div
                   key={i}
-                  className="rounded-lg border border-ink-800 bg-ink-900 p-3"
+                  className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3"
                 >
                   <div className="mb-2 flex items-center gap-2">
                     <span className="rounded bg-ink-800 px-2 py-0.5 font-mono text-[11px] text-accent">
@@ -273,7 +273,7 @@ export default function ConfigForm({
                           setModelField(i, "model", e.target.value)
                         }
                         placeholder=".rad 容器 / HF 目录 / HF repo id"
-                        className="w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-700 focus:border-accent/50"
+                        className="w-full rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-700 focus:border-accent/50"
                       />
                     </label>
                     <button
@@ -361,7 +361,7 @@ export default function ConfigForm({
                                   className={`rounded border px-2 py-1 text-[10px] ${
                                     sel
                                       ? "border-accent/60 bg-accent/10 text-slate-200"
-                                      : "border-ink-700 bg-[#070b12] text-slate-500"
+                                      : "border-ink-700 bg-surface text-slate-500"
                                   }`}
                                 >
                                   GPU{g.index} ({fmtBytes(g.vram_total)})
@@ -397,7 +397,7 @@ export default function ConfigForm({
         </div>
 
         {/* groups 共存 / 互斥组 */}
-        <div className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+        <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Layers size={13} className="text-accent" />
@@ -425,14 +425,14 @@ export default function ConfigForm({
               {(form.groups ?? []).map((g, gi) => (
                 <div
                   key={gi}
-                  className="flex flex-wrap items-center gap-2 rounded border border-ink-800 bg-[#0a0e18] p-2 text-xs"
+                  className="flex flex-wrap items-center gap-2 rounded border border-ink-800 bg-surface-panel p-2 text-xs"
                 >
                   <input
                     value={g.name}
                     onChange={(e) =>
                       updateGroup(gi, { ...g, name: e.target.value })
                     }
-                    className="w-28 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-accent outline-none"
+                    className="w-28 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-accent outline-none"
                   />
                   <Select
                     size="xs"
@@ -505,7 +505,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <div className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+    <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
       <div className="mb-2 flex items-baseline gap-2">
         <span className="text-xs font-semibold text-slate-300">{title}</span>
         {hint && <span className="text-[10px] text-slate-600">{hint}</span>}
@@ -534,7 +534,7 @@ function Field({
   onChange: (v: string) => void;
 }) {
   const inputCls =
-    "w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-700 focus:border-accent/50";
+    "w-full rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-700 focus:border-accent/50";
 
   return (
     <label className="flex flex-col gap-1">

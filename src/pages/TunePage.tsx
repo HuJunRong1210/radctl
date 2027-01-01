@@ -32,6 +32,7 @@ import {
   onTuneLog,
   processStopGraceful,
   runtimeDiagnostics,
+  settingsLoad,
   serverStop,
   tuneRun,
   tuneStatus,
@@ -155,8 +156,21 @@ export default function TunePage({ online }: { online: boolean }) {
     }
   };
 
+  const [refreshSec, setRefreshSec] = useState(1);
+
+  useEffect(() => {
+    settingsLoad()
+      .then((s) => setRefreshSec(s.refresh_interval_s ?? 1))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     refreshAll();
+    const timer = setInterval(refreshAll, refreshSec * 1000);
+    return () => clearInterval(timer);
+  }, [refreshSec]);
+
+  useEffect(() => {
     configLoad()
       .then((cfg) => {
         const ex = extractForm(cfg.yaml);
@@ -398,7 +412,7 @@ export default function TunePage({ online }: { online: boolean }) {
 
       {/* 运行时内存与显存检测 / 清理 */}
       {mem && (
-        <section id="tune-mem" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+        <section id="tune-mem" className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
               <Cpu size={14} className="text-accent" /> 运行时内存与显存检测 / 清理
@@ -459,7 +473,7 @@ export default function TunePage({ online }: { online: boolean }) {
           </div>
 
           <div className="mb-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <div className="rounded bg-[#0a0e18] p-2.5">
+            <div className="rounded bg-surface-panel p-2.5">
               <div className="flex justify-between text-[11px] text-slate-400">
                 <span>系统内存 (RAM)</span>
                 <span className="font-mono text-slate-200">
@@ -488,7 +502,7 @@ export default function TunePage({ online }: { online: boolean }) {
               </div>
             </div>
 
-            <div className="rounded bg-[#0a0e18] p-2.5">
+            <div className="rounded bg-surface-panel p-2.5">
               <div className="flex justify-between text-[11px] text-slate-400">
                 <span>交换分区 (Swap)</span>
                 <span className="font-mono text-slate-200">
@@ -510,7 +524,7 @@ export default function TunePage({ online }: { online: boolean }) {
               </div>
             </div>
 
-            <div className="rounded bg-[#0a0e18] p-2.5">
+            <div className="rounded bg-surface-panel p-2.5">
               <div className="flex justify-between text-[11px] text-slate-400">
                 <span>AMD GPU 显存 ({mem.gpus.length})</span>
                 <span className="font-mono text-slate-200">
@@ -571,7 +585,7 @@ export default function TunePage({ online }: { online: boolean }) {
                     <th className="px-2 py-1 text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-ink-800 bg-[#0a0e18] text-slate-300">
+                <tbody className="divide-y divide-ink-800 bg-surface-panel text-slate-300">
                   {mem.top_procs.map((p) => (
                     <tr key={p.pid}>
                       <td className="px-2 py-1 text-slate-500">{p.pid}</td>
@@ -620,7 +634,7 @@ export default function TunePage({ online }: { online: boolean }) {
       )}
 
       {/* 环境自检 */}
-      <section id="tune-env" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-env" className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-300">
           <CheckCircle2 size={14} className="text-ok" /> 环境自检
         </div>
@@ -630,7 +644,7 @@ export default function TunePage({ online }: { online: boolean }) {
               key={c.key}
               className={`rounded border p-2.5 text-xs ${
                 c.ok
-                  ? "border-ink-800 bg-[#0a0e18]"
+                  ? "border-ink-800 bg-surface-panel"
                   : "border-warn/40 bg-warn/5"
               }`}
             >
@@ -666,7 +680,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* VRAM 预算拆解 + diagnostics findings */}
-      <section id="tune-vram" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-vram" className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <LayoutDashboard size={14} className="text-accent" /> 显存预算与诊断
@@ -681,7 +695,7 @@ export default function TunePage({ online }: { online: boolean }) {
           )}
         </div>
         {!online || !vram ? (
-          <div className="rounded bg-[#0a0e18] p-3 text-xs text-slate-500">
+          <div className="rounded bg-surface-panel p-3 text-xs text-slate-500">
             服务不在线或暂未返回 /diagnostics 数据。启动服务后可查看实时显存拆解与真实 KV 容量上限。
           </div>
         ) : (
@@ -739,7 +753,7 @@ export default function TunePage({ online }: { online: boolean }) {
             </div>
 
             {showRawVram && (
-              <pre className="max-h-40 overflow-auto rounded bg-[#0a0e18] p-2 font-mono text-[11px] text-slate-400">
+              <pre className="max-h-40 overflow-auto rounded bg-surface-panel p-2 font-mono text-[11px] text-slate-400">
                 {vram.raw_text}
               </pre>
             )}
@@ -780,7 +794,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* 一键 rad-tune */}
-      <section id="tune-radtune" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-radtune" className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Terminal size={14} className="text-accent" /> 一键核函数调优（rad-tune）
@@ -842,7 +856,7 @@ export default function TunePage({ online }: { online: boolean }) {
                 value={tuneModel}
                 onChange={(e) => setTuneModel(e.target.value)}
                 placeholder="/path/to/model.rad"
-                className="min-w-0 flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
+                className="min-w-0 flex-1 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
               />
             )}
             <button
@@ -920,7 +934,7 @@ export default function TunePage({ online }: { online: boolean }) {
         {tuneLogs.length > 0 && (
           <div
             ref={logBoxRef}
-            className="mt-2 max-h-48 overflow-auto rounded bg-[#0a0e18] p-2 font-mono text-[11px] leading-relaxed text-slate-300"
+            className="mt-2 max-h-48 overflow-auto rounded bg-surface-panel p-2 font-mono text-[11px] leading-relaxed text-slate-300"
           >
             {tuneLogs.map((l, i) => (
               <div key={i}>{l.text}</div>
@@ -930,7 +944,7 @@ export default function TunePage({ online }: { online: boolean }) {
       </section>
 
       {/* 快速测速 & A/B 对比 */}
-      <section id="tune-bench" className="rounded-lg border border-ink-800 bg-ink-900 p-3">
+      <section id="tune-bench" className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Gauge size={14} className="text-ok" /> 快速测速 & A/B 对比历史
@@ -964,20 +978,20 @@ export default function TunePage({ online }: { online: boolean }) {
           <input
             value={benchPrompt}
             onChange={(e) => setBenchPrompt(e.target.value)}
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 text-xs text-slate-200 outline-none sm:col-span-6"
+            className="rounded border border-ink-700 bg-surface px-2 py-1 text-xs text-slate-200 outline-none sm:col-span-6"
           />
           <input
             value={modelId}
             onChange={(e) => setModelId(e.target.value)}
             title="模型 ID"
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-2"
+            className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-2"
           />
           <input
             type="number"
             value={benchMaxTok}
             onChange={(e) => setBenchMaxTok(Number(e.target.value) || 256)}
             title="max_tokens"
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
+            className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
           />
           <input
             type="number"
@@ -985,7 +999,7 @@ export default function TunePage({ online }: { online: boolean }) {
             value={benchTemp}
             onChange={(e) => setBenchTemp(Number(e.target.value) || 0)}
             title="temperature"
-            className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
+            className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none sm:col-span-1"
           />
           <button
             onClick={runBench}
@@ -1019,7 +1033,7 @@ export default function TunePage({ online }: { online: boolean }) {
                   <th className="px-2 py-1.5">配置快照</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-ink-800 bg-[#0a0e18] text-slate-300">
+              <tbody className="divide-y divide-ink-800 bg-surface-panel text-slate-300">
                 {history.map((h) => {
                   const accept =
                     h.draft_n > 0

@@ -1,13 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  Activity,
-  FileText,
-  HardDrive,
-  Plug,
-  Radio,
-  Wrench,
-  Zap,
-} from "lucide-react";
+import { Moon, Radio, Sun } from "lucide-react";
 import {
   appCheckUpdate,
   appVersion,
@@ -27,7 +19,7 @@ import {
   type UpdateCheckResult,
 } from "./lib/ipc";
 import { extractForm } from "./lib/radyaml";
-import { displayModelName } from "./lib/format";
+import { displayModelName, normalizeEngineMode } from "./lib/format";
 import ServicePage from "./pages/ServicePage";
 import ModelsPage from "./pages/ModelsPage";
 import ConfigPage from "./pages/ConfigPage";
@@ -56,11 +48,31 @@ const PHASE_LABEL: Record<string, { text: string; cls: string }> = {
 
 export default function App() {
   const [page, setPage] = useState<PageId>("service");
+  const [theme, setTheme] = useState<"light" | "dark">(
+    () => (localStorage.getItem("radctl-theme") === "dark" ? "dark" : "light"),
+  );
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const [headerModel, setHeaderModel] = useState<{ mode: "standard" | "llama"; label: string } | null>(null);
   const [modelTick, setModelTick] = useState(0);
+  const [refreshSec, setRefreshSec] = useState(1);
+
+  useEffect(() => {
+    settingsLoad()
+      .then((s) => setRefreshSec(s.refresh_interval_s ?? 1))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("radctl-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const running = ["starting", "loading", "running"].includes(status?.phase ?? "");
+    document.documentElement.setAttribute("data-running", running ? "on" : "off");
+  }, [status?.phase]);
 
   useEffect(() => {
     const onChanged = () => setModelTick((n) => n + 1);
@@ -92,8 +104,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    getServerStatus().then(setStatus).catch(() => {});
-    healthLast().then(setHealth).catch(() => {});
+    const inFlight = { current: false };
+    const poll = () => {
+      if (inFlight.current) return;
+      inFlight.current = true;
+      Promise.all([
+        getServerStatus().then(setStatus).catch(() => {}),
+        healthLast().then(setHealth).catch(() => {}),
+      ]).finally(() => {
+        inFlight.current = false;
+      });
+    };
+    poll();
+    const timer = setInterval(poll, refreshSec * 1000);
     const unsubs = [
       onServerState((s) => {
         setStatus(s);
@@ -103,11 +126,12 @@ export default function App() {
       onLoadProgress(setLoadProgress),
     ];
     return () => {
+      clearInterval(timer);
       unsubs.forEach((p) =>
         p.then((f) => f()).catch(() => {}),
       );
     };
-  }, []);
+  }, [refreshSec]);
 
   const phase = status?.phase ?? "offline";
   const phaseInfo = PHASE_LABEL[phase] ?? PHASE_LABEL.offline;
@@ -119,8 +143,7 @@ export default function App() {
       try {
         const s = await settingsLoad();
         const rawMode = status?.engine_mode ?? s.engine_mode;
-        const mode: "standard" | "llama" =
-          rawMode === "llama" ? "llama" : "standard";
+        const mode = normalizeEngineMode(rawMode);
         let label = "";
         if (mode === "llama") {
           label = displayModelName(s.llama?.model_path) || s.llama?.model_name || "未选 GGUF";
@@ -149,48 +172,57 @@ export default function App() {
       ? Math.min(100, Math.round(loadProgress.frac * 100))
       : null;
 
-  const nav: { id: PageId; label: string; icon: typeof Activity }[] = [
-    { id: "service", label: "服务", icon: Activity },
-    { id: "models", label: "模型库", icon: HardDrive },
-    { id: "config", label: "配置", icon: FileText },
-    { id: "tune", label: "调优诊断", icon: Wrench },
-    { id: "connect", label: "接入", icon: Plug },
+  const nav: { id: PageId; label: string }[] = [
+    { id: "service", label: "服务" },
+    { id: "models", label: "模型库" },
+    { id: "config", label: "配置" },
+    { id: "tune", label: "调优诊断" },
+    { id: "connect", label: "接入" },
   ];
 
   return (
     <div className="flex h-full bg-ink-950 text-slate-200">
       {/* 侧边栏 */}
-      <aside className="flex w-14 shrink-0 flex-col border-r border-ink-800 bg-ink-900 lg:w-44">
-        <div className="flex items-center gap-2 px-3 py-4 lg:px-4">
-          <Zap size={18} className="text-accent shrink-0" />
-          <span className="hidden text-sm font-semibold tracking-wide lg:block">radctl</span>
+      <aside className="flex w-44 shrink-0 flex-col border-r border-ink-800 bg-ink-900">
+        <div className="px-4 py-4">
+          <span className="text-sm font-semibold tracking-wide">radctl</span>
         </div>
         <nav className="flex flex-col gap-1 px-2">
-          {nav.map(({ id, label, icon: Icon }) => (
+          {nav.map(({ id, label }) => (
             <button
               key={id}
               onClick={() => setPage(id)}
-              title={label}
-              className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+              className={`rounded-md px-3 py-2 text-left text-sm transition-colors ${
                 page === id
-                  ? "bg-ink-700 text-white"
+                  ? "bg-accent text-white"
                   : "text-slate-400 hover:bg-ink-800 hover:text-slate-200"
               }`}
             >
-              <Icon size={16} className="shrink-0" />
-              <span className="hidden lg:block">{label}</span>
+              {label}
             </button>
           ))}
         </nav>
         <div className="mt-auto border-t border-ink-800/80 px-3 py-2.5">
-          <div className="flex items-center justify-between gap-1 lg:justify-between">
-            <span className="hidden font-mono text-[11px] text-slate-400 lg:block">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] text-slate-400">{theme === "dark" ? "暗色" : "浅色"}</span>
+            <button
+              type="button"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              title={theme === "dark" ? "切换到浅色主题" : "切换到暗色主题"}
+              aria-label="切换主题"
+              className="rounded bg-ink-800 p-1.5 text-slate-300 transition-colors hover:bg-ink-700 hover:text-slate-200"
+            >
+              {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="font-mono text-[11px] text-slate-400">
               {version ? `v${version}` : "…"}
             </span>
             <button
               type="button"
               onClick={() => setShowUpdate(true)}
-              className="relative flex items-center gap-1 rounded bg-ink-800 px-2 py-0.5 text-[10px] text-slate-300 transition-colors hover:bg-ink-700 hover:text-white"
+              className="relative flex items-center gap-1 rounded bg-ink-800 px-2 py-0.5 text-[10px] text-slate-300 transition-colors hover:bg-ink-700 hover:text-slate-200"
               title={
                 updateInfo?.has_update
                   ? `发现新版本 v${updateInfo.latest_version}`

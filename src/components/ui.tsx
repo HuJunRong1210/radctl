@@ -190,7 +190,7 @@ export function Select({
               maxHeight: pos.maxHeight,
               zIndex: 9999,
             }}
-            className="anim-pop-in overflow-y-auto rounded-md border border-ink-700 bg-[#0c1220] p-1 shadow-2xl shadow-black/70"
+            className="anim-pop-in overflow-y-auto rounded-md border border-ink-700 bg-surface-popover p-1 shadow-2xl shadow-black/70"
           >
             {options.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-slate-500">
@@ -474,126 +474,10 @@ export function NumberInput({
 
 /* ---------- 布局 / 排版共享组件（阶段 A） ---------- */
 
-export function Card({
-  children,
-  className = "",
-  pad = "md",
-}: {
-  children: ReactNode;
-  className?: string;
-  pad?: "sm" | "md";
-}) {
-  return (
-    <section
-      className={`rounded-card border border-ink-800 bg-ink-900 ${
-        pad === "sm" ? "p-3" : "p-4"
-      } ${className}`}
-    >
-      {children}
-    </section>
-  );
-}
 
-export function SectionTitle({
-  icon,
-  children,
-  hint,
-  className = "",
-}: {
-  icon?: ReactNode;
-  children: ReactNode;
-  hint?: string;
-  className?: string;
-}) {
-  return (
-    <div className={`mb-2 flex items-baseline gap-2 ${className}`}>
-      {icon}
-      <span className="text-xs font-semibold text-slate-300">{children}</span>
-      {hint && <span className="text-micro text-slate-600">{hint}</span>}
-    </div>
-  );
-}
 
-export type BtnVariant = "primary" | "ok" | "danger" | "ghost" | "subtle";
 
-export function Btn({
-  variant = "subtle",
-  size = "sm",
-  busy = false,
-  children,
-  className = "",
-  ...props
-}: {
-  variant?: BtnVariant;
-  size?: "sm" | "md";
-  busy?: boolean;
-  children: ReactNode;
-  className?: string;
-} & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "className">) {
-  const styles: Record<BtnVariant, string> = {
-    primary:
-      "bg-accent/20 text-accent hover:bg-accent/30 disabled:bg-ink-800 disabled:text-slate-500",
-    ok: "bg-ok/20 text-ok hover:bg-ok/30 disabled:bg-ink-800 disabled:text-slate-500",
-    danger:
-      "bg-err/20 text-err hover:bg-err/30 disabled:bg-ink-800 disabled:text-slate-500",
-    ghost:
-      "bg-transparent text-slate-300 hover:bg-ink-800 disabled:text-slate-600",
-    subtle:
-      "bg-ink-800 text-slate-300 hover:bg-ink-700 disabled:bg-ink-800 disabled:text-slate-600",
-  };
-  const pad = size === "md" ? "px-3 py-1.5 text-sm" : "px-2.5 py-1 text-xs";
-  return (
-    <button
-      type="button"
-      disabled={props.disabled || busy}
-      className={`flex items-center gap-1.5 rounded font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${pad} ${styles[variant]} ${className}`}
-      {...props}
-    >
-      {busy ? <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" /> : null}
-      {children}
-    </button>
-  );
-}
 
-export function SegmentedControl<T extends string>({
-  value,
-  options,
-  onChange,
-  ariaLabel,
-  className = "",
-}: {
-  value: T;
-  options: { value: T; label: ReactNode; disabled?: boolean }[];
-  onChange: (value: T) => void;
-  ariaLabel?: string;
-  className?: string;
-}) {
-  return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={`flex rounded-md bg-ink-800 p-0.5 ${className}`}
-    >
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          role="tab"
-          aria-selected={value === opt.value}
-          disabled={opt.disabled}
-          onClick={() => onChange(opt.value)}
-          className={`rounded px-2.5 py-1 text-label font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45 ${
-            value === opt.value
-              ? "bg-ink-600 text-slate-100"
-              : "text-slate-500 hover:text-slate-300"
-          }`}
-        >
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 export function Field({
   label,
@@ -639,52 +523,5 @@ export function EmptyState({
   );
 }
 
-export type BadgeTone = "accent" | "ok" | "warn" | "err" | "neutral";
 
-export function StatusBadge({
-  tone = "neutral",
-  children,
-  className = "",
-  title,
-}: {
-  tone?: BadgeTone;
-  children: ReactNode;
-  className?: string;
-  title?: string;
-}) {
-  const tones: Record<BadgeTone, string> = {
-    accent: "bg-accent/15 text-accent",
-    ok: "bg-ok/15 text-ok",
-    warn: "bg-warn/15 text-warn",
-    err: "bg-err/15 text-err",
-    neutral: "bg-ink-800 text-slate-300",
-  };
-  return (
-    <span
-      title={title}
-      className={`rounded px-1.5 py-0.5 font-mono text-micro font-medium ${tones[tone]} ${className}`}
-    >
-      {children}
-    </span>
-  );
-}
 
-export function PageHeader({
-  title,
-  subtitle,
-  actions,
-}: {
-  title: string;
-  subtitle?: string;
-  actions?: ReactNode;
-}) {
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-card border border-ink-800 bg-ink-900 px-3 py-2.5">
-      <div className="min-w-0">
-        <div className="text-xs font-semibold text-slate-200">{title}</div>
-        {subtitle && <div className="truncate text-micro text-slate-500">{subtitle}</div>}
-      </div>
-      {actions && <div className="ml-auto flex gap-2">{actions}</div>}
-    </div>
-  );
-}

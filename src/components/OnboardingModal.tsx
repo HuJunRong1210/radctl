@@ -149,7 +149,7 @@ export default function OnboardingModal({
           </section>
 
           {/* 硬件摘要 */}
-          <section className="rounded-lg border border-ink-800 bg-[#0b101b] p-3">
+          <section className="rounded-lg border border-ink-800 bg-surface-panel p-3">
             <div className="mb-2 flex items-center gap-1.5 font-semibold text-slate-200">
               <Cpu size={13} className="text-ok" /> 本机硬件识别
             </div>
@@ -190,7 +190,7 @@ export default function OnboardingModal({
           </section>
 
           {/* 系统依赖 & 引擎 */}
-          <section className="rounded-lg border border-ink-800 bg-[#0b101b] p-3">
+          <section className="rounded-lg border border-ink-800 bg-surface-panel p-3">
             <div className="mb-2 font-semibold text-slate-200">核心依赖与推理引擎</div>
             {data ? (
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -200,7 +200,7 @@ export default function OnboardingModal({
                 {data.engines.map((e) => (
                   <div
                     key={e.key}
-                    className="flex items-center justify-between gap-2 rounded border border-ink-800 bg-[#070b12] px-2 py-1.5"
+                    className="flex items-center justify-between gap-2 rounded border border-ink-800 bg-surface px-2 py-1.5"
                   >
                     <CheckRow ok={e.installed} label={e.label} plain />
                     {e.source_url && (
@@ -225,7 +225,7 @@ export default function OnboardingModal({
           </section>
 
           {!archOs && data && data.engines.some((e) => !e.installed) && (
-            <section className="rounded-lg border border-ink-800 bg-[#0b101b] p-3 text-[11px] text-slate-400">
+            <section className="rounded-lg border border-ink-800 bg-surface-panel p-3 text-[11px] text-slate-400">
               当前不是 Arch 系统：请点击上方引擎行右侧的「源仓库 ↗」下载预编译包，或按项目 README 源码构建后重新检测。
             </section>
           )}
@@ -240,7 +240,7 @@ export default function OnboardingModal({
                 {tips.map((t) => (
                   <div
                     key={t.cmd}
-                    className="flex items-center gap-2 rounded border border-ink-800 bg-[#070b12] px-2 py-1.5"
+                    className="flex items-center gap-2 rounded border border-ink-800 bg-surface px-2 py-1.5"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="text-[10px] text-slate-400">{t.label}</div>
@@ -292,7 +292,7 @@ function CheckRow({
   return (
     <div
       className={`flex items-center gap-1.5 text-[11px] ${
-        plain ? "" : "rounded border border-ink-800 bg-[#070b12] px-2 py-1.5"
+        plain ? "" : "rounded border border-ink-800 bg-surface px-2 py-1.5"
       }`}
     >
       {ok ? (

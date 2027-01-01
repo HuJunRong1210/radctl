@@ -41,6 +41,11 @@ fn default_engine_mode() -> String {
     "standard".into()
 }
 
+/// 界面轮询间隔（秒），默认 1 秒（实时指标、状态与诊断刷新共用）。
+fn default_refresh_interval() -> u64 {
+    1
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct GpuRuntimeSettings {
     /// 用户显式勾选的 GPU 逻辑编号（空 = 自动 / 全部可用卡）
@@ -85,30 +90,48 @@ pub fn discover_llama_bin() -> String {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LlamaSettings {
+
+    #[serde(default)]
     pub binary: String,
     /// auto | vulkan | rocm | cpu
+    #[serde(default)]
     pub backend: String,
+    #[serde(default)]
     pub host: String,
+    #[serde(default)]
     pub port: u16,
+    #[serde(default)]
     pub model_name: String,
+    #[serde(default)]
     pub model_path: String,
     #[serde(default)]
     pub mmproj_path: String,
+    #[serde(default)]
     pub ctx_size: u64,
     /// -1 = 全部层卸载到 GPU；0 = 纯 CPU；>0 = 指定 GPU 层数
+    #[serde(default)]
     pub n_gpu_layers: i32,
     /// layer | row | none
+    #[serde(default)]
     pub split_mode: String,
     #[serde(default)]
     pub tensor_split: String,
+    #[serde(default)]
     pub cache_type_k: String,
+    #[serde(default)]
     pub cache_type_v: String,
+    #[serde(default)]
     pub flash_attn: bool,
+    #[serde(default)]
     pub parallel: u32,
     /// 0 = 自动
+    #[serde(default)]
     pub threads: u32,
+    #[serde(default)]
     pub batch_size: u32,
+    #[serde(default)]
     pub ubatch_size: u32,
+    #[serde(default)]
     pub jinja: bool,
     #[serde(default)]
     pub extra_args: String,
@@ -143,6 +166,7 @@ impl Default for LlamaSettings {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RadctlSettings {
+    #[serde(default)]
     pub scan_dirs: Vec<String>,
     #[serde(default)]
     pub presets: BTreeMap<String, ModelPreset>,
@@ -157,6 +181,9 @@ pub struct RadctlSettings {
     /// Hugging Face 镜像源 base URL（空 = 官方 https://huggingface.co；环境变量 HF_ENDPOINT 优先）。
     #[serde(default)]
     pub hf_endpoint: String,
+    /// 界面轮询间隔（秒）：实时指标、状态与诊断刷新共用，取 1/2/3/5/10。
+    #[serde(default = "default_refresh_interval")]
+    pub refresh_interval_s: u64,
 }
 
 impl Default for RadctlSettings {
@@ -179,6 +206,7 @@ impl Default for RadctlSettings {
             gpu_env: GpuRuntimeSettings::default(),
             onboarding_done: false,
             hf_endpoint: String::new(),
+            refresh_interval_s: default_refresh_interval(),
         }
     }
 }
@@ -385,7 +413,8 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, vtype: u32, depth: u8) -> bool {
     match vtype {
         0 | 1 | 7 => r.seek(SeekFrom::Current(1)).is_ok(),
         2 | 3 => r.seek(SeekFrom::Current(2)).is_ok(),
-        4..=6 => r.seek(SeekFrom::Current(4)).is_ok(),
+        4 => r.seek(SeekFrom::Current(4)).is_ok(),
+        5 | 6 => r.seek(SeekFrom::Current(8)).is_ok(),
         10..=12 => r.seek(SeekFrom::Current(8)).is_ok(),
         8 => {
             let Some(len) = read_u64_le(r) else { return false };
@@ -400,7 +429,8 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, vtype: u32, depth: u8) -> bool {
             let fixed = match elem_type {
                 0 | 1 | 7 => Some(1u64),
                 2 | 3 => Some(2u64),
-                4..=6 => Some(4u64),
+                4 => Some(4u64),
+                5 | 6 => Some(8u64),
                 10..=12 => Some(8u64),
                 _ => None,
             };
@@ -479,13 +509,13 @@ pub fn parse_gguf_shard(name: &str) -> Option<(String, u32, u32)> {
     // 匹配 -00001-of-00004
     let of_idx = stem.rfind("-of-")?;
     let total_str = &stem[of_idx + 4..];
-    if total_str.len() < 3 || !total_str.chars().all(|c| c.is_ascii_digit()) {
+    if total_str.is_empty() || total_str.len() > 5 || !total_str.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let before_of = &stem[..of_idx];
     let dash_idx = before_of.rfind('-')?;
     let cur_str = &before_of[dash_idx + 1..];
-    if cur_str.len() < 3 || !cur_str.chars().all(|c| c.is_ascii_digit()) {
+    if cur_str.is_empty() || cur_str.len() > 5 || !cur_str.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let prefix = before_of[..dash_idx].to_string();
@@ -704,6 +734,7 @@ pub fn inspect_rad(path: &Path) -> RadModelInfo {
     let is_gguf = ext == "gguf";
     let mut file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut shard_count = 1u32;
+    let mut shard_incomplete = false;
 
     if is_gguf {
         if let Some((prefix, 1, total)) = parse_gguf_shard(&name) {
@@ -720,6 +751,7 @@ pub fn inspect_rad(path: &Path) -> RadModelInfo {
                 if found > 0 {
                     file_size = sum;
                     shard_count = found;
+                    shard_incomplete = found < total;
                 }
             }
         }
@@ -732,7 +764,7 @@ pub fn inspect_rad(path: &Path) -> RadModelInfo {
     };
     let size_ok = match declared_size {
         Some(decl) => decl == file_size,
-        None => file_size > 0,
+        None => file_size > 0 && !shard_incomplete,
     };
 
     let mut info = RadModelInfo {

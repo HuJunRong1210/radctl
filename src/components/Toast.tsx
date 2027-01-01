@@ -73,10 +73,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 key={item.id}
                 className={`anim-toast-in pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2 text-xs shadow-2xl shadow-black/60 backdrop-blur ${
                   isErr
-                    ? "border-err/40 bg-[#1a0f14]/95 text-err"
+                    ? "border-err/40 bg-surface-popover/95 text-err"
                     : isOk
-                      ? "border-ok/35 bg-[#0d1915]/95 text-ok"
-                      : "border-ink-700 bg-[#0d1322]/95 text-slate-200"
+                      ? "border-ok/35 bg-surface-popover/95 text-ok"
+                      : "border-ink-700 bg-surface-popover/95 text-slate-200"
                 }`}
               >
                 {isErr ? (

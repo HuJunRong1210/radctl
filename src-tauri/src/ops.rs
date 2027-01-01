@@ -58,6 +58,132 @@ pub struct RuntimeDiagnostics {
     pub models: serde_json::Value,
 }
 
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LiveMetrics {
+    pub online: bool,
+    /// 当前窗口的解码速度（tok/s），由 /metrics 累计计数器差分得到；首轮采样无基线时为 None
+    pub decode_tps: Option<f64>,
+    pub prefill_tps: Option<f64>,
+    pub in_flight: u64,
+    pub last_request_at: Option<f64>,
+    /// 引擎自身上报的已运行秒数（/stats），优先于 started_at 兜底
+    pub uptime_s: Option<f64>,
+}
+
+/// 实时指标：radiance 取 /stats（在飞任务 + uptime）与 /metrics（累计计数器差分算 tok/s），
+/// llama 取 /slots 的在飞任务数（llama 不暴露解码速度，tps 留空）。
+/// 注意：/history 在当前引擎版本（2.14.0）只有硬件时间序列与 live 快照，
+/// 没有请求记录数组，解码速度不能从它取。
+pub async fn fetch_live_metrics(mgr: &ServerManager) -> LiveMetrics {
+    let base = base_url_from(mgr);
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    else {
+        return LiveMetrics::default();
+    };
+    let mut metrics = LiveMetrics::default();
+    // /stats：在线 + 在飞任务 + uptime（llama 无此端点，失败则继续试 /history、/slots）
+    if let Ok(r) = client.get(format!("{base}/stats")).send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                metrics.online = true;
+                metrics.in_flight = v.get("in_flight").and_then(|x| x.as_u64()).unwrap_or(0);
+                metrics.uptime_s = v.get("uptime_s").and_then(|x| x.as_f64());
+            }
+        }
+    }
+    // /metrics：累计计数器差分得到当前窗口的解码 / 预填充速率（首轮只建基线）
+    if let Ok(r) = client.get(format!("{base}/metrics")).send().await {
+        if r.status().is_success() {
+            if let Ok(text) = r.text().await {
+                if let (Some(prompt), Some(generation)) = (
+                    parse_prometheus_counter(&text, "vllm:prompt_tokens_total"),
+                    parse_prometheus_counter(&text, "vllm:generation_tokens_total"),
+                ) {
+                    let now = now_ms() as f64 / 1000.0;
+                    if let Some(prev) = mgr.metrics_prev() {
+                        let dt = now - prev.at;
+                        if dt >= 0.5 && prompt >= prev.prompt && generation >= prev.generation {
+                            metrics.decode_tps = Some((generation - prev.generation) / dt);
+                            metrics.prefill_tps = Some((prompt - prev.prompt) / dt);
+                            metrics.online = true;
+                        }
+                    }
+                    mgr.set_metrics_prev(Some(crate::server::MetricsSample {
+                        at: now,
+                        prompt,
+                        generation,
+                    }));
+                }
+            }
+        }
+    }
+    if metrics.online {
+        return metrics;
+    }
+    // 兜底：/history 的 live.models 在飞任务（旧路径，仅在 /stats、/metrics 均不可用时）
+    if let Ok(r) = client.get(format!("{base}/history")).send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                let in_flight = v
+                    .get("live")
+                    .and_then(|l| l.get("models"))
+                    .and_then(|m| m.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| m.get("in_flight").and_then(|x| x.as_u64()))
+                            .sum()
+                    })
+                    .unwrap_or(0);
+                return LiveMetrics {
+                    online: true,
+                    in_flight,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    if let Ok(r) = client.get(format!("{base}/slots")).send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                let in_flight = v
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|s| {
+                                s.get("is_processing")
+                                    .and_then(|x| x.as_bool())
+                                    .unwrap_or(false)
+                            })
+                            .count() as u64
+                    })
+                    .unwrap_or(0);
+                return LiveMetrics {
+                    online: true,
+                    in_flight,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    LiveMetrics::default()
+}
+
+/// 解析 Prometheus 文本中某计数器的首个样本值（带或不带标签）。
+/// 仅匹配 `name ` 或 `name{...} ` 开头的样本行，跳过同前缀的其他指标与注释行。
+fn parse_prometheus_counter(text: &str, name: &str) -> Option<f64> {
+    for line in text.lines() {
+        let rest = match line.strip_prefix(name) {
+            Some(r) if r.starts_with(' ') || r.starts_with('{') => r,
+            _ => continue,
+        };
+        let value = rest.rsplit(' ').next()?;
+        return value.trim().parse::<f64>().ok();
+    }
+    None
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct BenchResult {
     pub id: String,
@@ -169,35 +295,53 @@ fn read_proc_rss_bytes(pid: u32) -> u64 {
     pages * 4096
 }
 
-pub fn inspect_memory() -> MemoryReport {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let mut mem_total = 0u64;
-    let mut mem_free = 0u64;
-    let mut mem_available = 0u64;
-    let mut buffers = 0u64;
-    let mut cached = 0u64;
-    let mut sreclaimable = 0u64;
-    let mut swap_total = 0u64;
-    let mut swap_free = 0u64;
-    for line in meminfo.lines() {
+/// 解析 /proc/meminfo 为字节值（两处内存快照共用，避免重复解析逻辑）。
+#[derive(Default)]
+struct MeminfoValues {
+    mem_total: u64,
+    mem_free: u64,
+    mem_available: u64,
+    buffers: u64,
+    cached: u64,
+    sreclaimable: u64,
+    swap_total: u64,
+    swap_free: u64,
+}
+
+fn parse_meminfo(text: &str) -> MeminfoValues {
+    let mut v = MeminfoValues::default();
+    for line in text.lines() {
         let mut parts = line.split_whitespace();
         let Some(k) = parts.next() else { continue };
-        let Some(v) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+        let Some(val) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
             continue;
         };
-        let b = v * 1024;
+        let b = val * 1024;
         match k {
-            "MemTotal:" => mem_total = b,
-            "MemFree:" => mem_free = b,
-            "MemAvailable:" => mem_available = b,
-            "Buffers:" => buffers = b,
-            "Cached:" => cached = b,
-            "SReclaimable:" => sreclaimable = b,
-            "SwapTotal:" => swap_total = b,
-            "SwapFree:" => swap_free = b,
+            "MemTotal:" => v.mem_total = b,
+            "MemFree:" => v.mem_free = b,
+            "MemAvailable:" => v.mem_available = b,
+            "Buffers:" => v.buffers = b,
+            "Cached:" => v.cached = b,
+            "SReclaimable:" => v.sreclaimable = b,
+            "SwapTotal:" => v.swap_total = b,
+            "SwapFree:" => v.swap_free = b,
             _ => {}
         }
     }
+    v
+}
+
+pub fn inspect_memory() -> MemoryReport {
+    let m = parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
+    let mem_total = m.mem_total;
+    let mem_free = m.mem_free;
+    let mem_available = m.mem_available;
+    let buffers = m.buffers;
+    let cached = m.cached;
+    let sreclaimable = m.sreclaimable;
+    let swap_total = m.swap_total;
+    let swap_free = m.swap_free;
 
     let kfd_pids = read_kfd_pids();
     let kfd_set: std::collections::HashSet<u32> = kfd_pids.iter().copied().collect();
@@ -359,26 +503,11 @@ fn read_first_line(p: &str) -> Option<String> {
 }
 
 pub fn system_snapshot() -> SystemSnapshot {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let mut mem_total = 0u64;
-    let mut mem_available = 0u64;
-    let mut swap_total = 0u64;
-    let mut swap_free = 0u64;
-    for line in meminfo.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(k) = parts.next() else { continue };
-        let Some(v) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
-            continue;
-        };
-        let bytes = v * 1024;
-        match k {
-            "MemTotal:" => mem_total = bytes,
-            "MemAvailable:" => mem_available = bytes,
-            "SwapTotal:" => swap_total = bytes,
-            "SwapFree:" => swap_free = bytes,
-            _ => {}
-        }
-    }
+    let m = parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
+    let mem_total = m.mem_total;
+    let mem_available = m.mem_available;
+    let swap_total = m.swap_total;
+    let swap_free = m.swap_free;
     let mut lim = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -1171,5 +1300,23 @@ mod tests {
         assert!(sum.weights_bytes > 11_000_000_000);
         assert!(sum.kv_bytes > 1_200_000_000);
         assert_eq!(sum.segments.len(), 6);
+    }
+
+    #[test]
+    fn parse_prometheus_counter_matches_labeled_and_plain_samples() {
+        let text = "# HELP vllm:prompt_tokens_total Prompt tokens processed.\n\
+            # TYPE vllm:prompt_tokens_total counter\n\
+            vllm:prompt_tokens_total_x{model_name=\"glimmer\"} 999\n\
+            vllm:prompt_tokens_total{model_name=\"glimmer\",engine=\"0\"} 28505492\n\
+            vllm:generation_tokens_total 126245\n";
+        assert_eq!(
+            parse_prometheus_counter(text, "vllm:prompt_tokens_total"),
+            Some(28505492.0)
+        );
+        assert_eq!(
+            parse_prometheus_counter(text, "vllm:generation_tokens_total"),
+            Some(126245.0)
+        );
+        assert_eq!(parse_prometheus_counter(text, "vllm:missing_total"), None);
     }
 }

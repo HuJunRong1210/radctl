@@ -4,24 +4,24 @@ export default {
   theme: {
     extend: {
       colors: {
+        // 配色走 CSS 变量（见 src/index.css 的 [data-theme] 定义），支持双主题切换
         ink: {
-          950: "#0b0f1a",
-          900: "#101625",
-          850: "#151d30",
-          800: "#1b2439",
-          700: "#273350",
-          600: "#3a4a70",
+          950: "rgb(var(--ink-950) / <alpha-value>)",
+          900: "rgb(var(--ink-900) / <alpha-value>)",
+          850: "rgb(var(--ink-850) / <alpha-value>)",
+          800: "rgb(var(--ink-800) / <alpha-value>)",
+          700: "rgb(var(--ink-700) / <alpha-value>)",
+          600: "rgb(var(--ink-600) / <alpha-value>)",
         },
-        // 统一深色表面：替代散落的硬编码十六进制
         surface: {
-          DEFAULT: "#070b12", // 输入框 / 浅层面板
-          panel: "#0a0e18", // 卡片内嵌区
-          popover: "#0c1220", // 弹层 / 下拉菜单
+          DEFAULT: "rgb(var(--surface) / <alpha-value>)",
+          panel: "rgb(var(--surface-panel) / <alpha-value>)",
+          popover: "rgb(var(--surface-popover) / <alpha-value>)",
         },
-        accent: "#6f9bff",
-        ok: "#34d399",
-        warn: "#fbbf24",
-        err: "#f87171",
+        accent: "rgb(var(--accent) / <alpha-value>)",
+        ok: "rgb(var(--ok) / <alpha-value>)",
+        warn: "rgb(var(--warn) / <alpha-value>)",
+        err: "rgb(var(--err) / <alpha-value>)",
       },
       fontSize: {
         // 统一字号档位：正文 xs、数值/标签 11px、微标签 10px

@@ -2,15 +2,71 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------- 双主题：配色变量（RGB 三元组，供 Tailwind <alpha-value> 使用）---------- */
+:root {
+  /* 浅色主题（默认） */
+  --ink-950: 238 241 246;
+  --ink-900: 255 255 255;
+  --ink-850: 248 250 252;
+  --ink-800: 226 232 240;
+  --ink-700: 219 227 239;
+  --ink-600: 203 213 229;
+  --surface: 241 245 249;
+  --surface-panel: 248 250 252;
+  --surface-popover: 255 255 255;
+  --accent: 37 99 235;
+  --ok: 5 150 105;
+  --warn: 217 119 6;
+  --err: 220 38 38;
+  --page-grad: linear-gradient(135deg, #dbeafe 0%, #eef2ff 38%, #f3e8ff 72%, #e0f2fe 100%);
+  --app-grad: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  --hero-grad: linear-gradient(135deg, #dbeafe 0%, #c7d2fe 55%, #e9d5ff 100%);
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --ink-950: 11 15 26;
+  --ink-900: 16 22 37;
+  --ink-850: 21 29 48;
+  --ink-800: 27 36 57;
+  --ink-700: 39 51 80;
+  --ink-600: 58 74 112;
+  --surface: 7 11 18;
+  --surface-panel: 10 14 24;
+  --surface-popover: 12 18 32;
+  --accent: 111 155 255;
+  --ok: 52 211 153;
+  --warn: 251 191 36;
+  --err: 248 113 113;
+  --page-grad: linear-gradient(135deg, #0b1026 0%, #111936 45%, #1b1035 78%, #0a0f1e 100%);
+  --app-grad: linear-gradient(180deg, #101625 0%, #0c1220 100%);
+  --hero-grad: linear-gradient(135deg, #16204a 0%, #1e2a5e 55%, #2a1a4e 100%);
+  color-scheme: dark;
+}
+
+/* 服务运行中（data-running="on"）才显示渐变背景，离线为纯色 */
+html[data-running="on"] body {
+  background: var(--page-grad) fixed;
+}
+
+/* 浅色主题下正文色由浅灰改为深灰，保证白卡片上的可读性 */
+[data-theme="light"] .text-slate-100 { color: #0f172a; }
+[data-theme="light"] .text-slate-200 { color: #334155; }
+[data-theme="light"] .text-slate-300 { color: #475569; }
+[data-theme="light"] .text-slate-400 { color: #64748b; }
+[data-theme="light"] .text-slate-500 { color: #64748b; }
+[data-theme="light"] .text-slate-600 { color: #64748b; }
+[data-theme="light"] .text-slate-700 { color: #475569; }
+[data-theme="light"] .text-slate-800 { color: #334155; }
+[data-theme="light"] .placeholder\:text-slate-700::placeholder { color: #94a3b8; }
+[data-theme="light"] .hover\:text-slate-200:hover { color: #334155; }
+[data-theme="light"] .hover\:text-slate-300:hover { color: #475569; }
+
 html,
 body,
 #root {
   height: 100%;
 }
 
-html {
-  color-scheme: dark;
-}
 
 * {
   scrollbar-width: thin;
@@ -163,10 +219,6 @@ textarea:focus-visible {
   animation: rad-pulse-ring 2s ease-out infinite;
 }
 
-.pulse-dot-warn {
-  --rad-ring: rgba(251, 191, 36, 0.45);
-  animation: rad-pulse-ring 1.6s ease-out infinite;
-}
 
 .progress-shimmer {
   position: relative;
@@ -205,7 +257,6 @@ button:not(:disabled):not([role="option"]):not([role="combobox"]):active {
   .anim-toast-in,
   .pulse-dot-ok,
   .pulse-dot-accent,
-  .pulse-dot-warn,
   .progress-shimmer::after {
     animation: none !important;
   }

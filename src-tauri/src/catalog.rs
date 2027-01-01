@@ -1,4 +1,4 @@
-//! 精选模型目录（.rad + .gguf）、Hugging Face 在线搜索、文件列举与断点续传下载器。
+//! Hugging Face 在线搜索、文件列举与断点续传下载器。
 
 
 use crate::server::now_ms;
@@ -9,29 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
-
-#[derive(Serialize, Clone, Debug)]
-pub struct CatalogModel {
-    pub id: String,
-    pub display_name: String,
-    pub repo_id: String,
-    /// 若已知确切文件名可直接一键下载；为空则先列举仓库文件供自由挑选量化
-    pub file_name: Option<String>,
-    /// "rad" | "gguf"
-    pub format_kind: String,
-    pub architecture: String,
-    pub quant: String,
-    pub approx_size_bytes: u64,
-    pub n_ctx_train: u64,
-    pub n_expert: u64,
-    pub has_vision: bool,
-    pub draft_arch: Option<String>,
-    pub sha256: Option<String>,
-    pub category: String,
-    pub min_tier_label: String,
-    pub description: String,
-    pub tags: Vec<String>,
-}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct HfRepoSummary {
@@ -78,225 +55,6 @@ pub struct DownloadTask {
     pub started_at: i64,
 }
 
-pub fn curated_catalog() -> Vec<CatalogModel> {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    vec![
-        // --- .rad（Radiance / RDNA4 原生极速）---
-        CatalogModel {
-            id: "qwen4-35b-a3b-iq3r-v4-df2".into(),
-            display_name: "Qwen4-35B-A3B IQ3R-V4 + DFlash2".into(),
-            repo_id: "davetha/Qwen4-35B-A3B-Radiance-IQ3R-V4-DFlash2".into(),
-            file_name: Some("qwen4-35b-a3b-iq3r-v4-df2.rad".into()),
-            format_kind: "rad".into(),
-            architecture: "qwen4exp".into(),
-            quant: "IQ3R-V4".into(),
-            approx_size_bytes: 38_763_888_640,
-            n_ctx_train: 1_048_576,
-            n_expert: 256,
-            has_vision: true,
-            draft_arch: Some("DFlash2DraftModel".into()),
-            sha256: Some("f221a7ed6df34e5ba7c93aa8279a630b8e077e51b138b7ab3b29acfd059b27f5".into()),
-            category: "主力 / 代码".into(),
-            min_tier_label: "16G+ RDNA4 (NVMe)".into(),
-            description: "16G 显存 + 16G 内存实测 128K 上下文、330-350 t/s 解码，n-gram 表只读走 NVMe。".into(),
-            tags: vec!["RAD2".into(), "MoE".into(), "视觉".into(), "DFlash2".into(), "推荐".into()],
-        },
-        CatalogModel {
-            id: "qwen4-35b-a3b-iq8r-rtn".into(),
-            display_name: "Qwen4-35B-A3B IQ8R + DFlash2".into(),
-            repo_id: "StillDeadcode/qwen4-35b-a3b-iq8r-rtn".into(),
-            file_name: Some("qwen4-35b-a3b-iq8r-df2-1215.rad".into()),
-            format_kind: "rad".into(),
-            architecture: "qwen4exp".into(),
-            quant: "IQ8R".into(),
-            approx_size_bytes: 54 * GIB,
-            n_ctx_train: 1_048_576,
-            n_expert: 256,
-            has_vision: true,
-            draft_arch: Some("DFlash2DraftModel".into()),
-            sha256: None,
-            category: "高质量 / 大显存".into(),
-            min_tier_label: "32G+ RDNA4 / 双卡".into(),
-            description: "旋转 int8 高精度版本，附带 DFlash2 长上下文草稿与视觉塔。".into(),
-            tags: vec!["RAD2".into(), "MoE".into(), "视觉".into(), "DFlash2".into()],
-        },
-        CatalogModel {
-            id: "gemma4-26b-a4b-iq8r-rad".into(),
-            display_name: "Gemma 4 26B-A4B IQ8R".into(),
-            repo_id: "1337Hero/gemma4-26b-a4b-iq8r-radiance".into(),
-            file_name: None,
-            format_kind: "rad".into(),
-            architecture: "gemma4".into(),
-            quant: "IQ8R".into(),
-            approx_size_bytes: 28 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 128,
-            has_vision: true,
-            draft_arch: None,
-            sha256: None,
-            category: "通用 / 多模态".into(),
-            min_tier_label: "24G-32G RDNA4".into(),
-            description: "1337Hero 制作的 Gemma 4 MoE 旋转 int8 容器，点击查看文件选择具体量化。".into(),
-            tags: vec!["RAD2".into(), "MoE".into(), "视觉".into()],
-        },
-        CatalogModel {
-            id: "inkling-2-mini-i8-u6e".into(),
-            display_name: "Inkling 2 Mini i8/u6e + DFlash2".into(),
-            repo_id: "kr4ckhe4d/inkling-2-mini-i8-u6e-dflash2-radiance".into(),
-            file_name: None,
-            format_kind: "rad".into(),
-            architecture: "inkling2".into(),
-            quant: "i8+u6e".into(),
-            approx_size_bytes: 24 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 64,
-            has_vision: true,
-            draft_arch: Some("DFlash2DraftModel".into()),
-            sha256: None,
-            category: "主力 / 代码".into(),
-            min_tier_label: "24G-32G RDNA4".into(),
-            description: "int8 注意力 + 6-bit 专家 + DFlash2 + 视觉，R9700 单卡 164 t/s。".into(),
-            tags: vec!["RAD2".into(), "MoE".into(), "视觉".into(), "DFlash2".into()],
-        },
-        CatalogModel {
-            id: "qwen3.8-27b-uncensored-iq8r".into(),
-            display_name: "Qwen3.8-27B Uncensored IQ8R".into(),
-            repo_id: "1337Hero/qwen3.8-27b-uncensored-iq8r-radiance".into(),
-            file_name: None,
-            format_kind: "rad".into(),
-            architecture: "qwen35".into(),
-            quant: "IQ8R".into(),
-            approx_size_bytes: 28 * GIB,
-            n_ctx_train: 262_144,
-            n_expert: 0,
-            has_vision: true,
-            draft_arch: Some("DFlash2DraftModel".into()),
-            sha256: None,
-            category: "Dense / 高精度".into(),
-            min_tier_label: "32G RDNA4".into(),
-            description: "Qwen3.8-27B Dense 旋转 int8 容器，兼容标准模式。".into(),
-            tags: vec!["RAD2".into(), "Dense".into(), "视觉".into()],
-        },
-        CatalogModel {
-            id: "qwen3.8-next-flash-iqr-v4".into(),
-            display_name: "Qwen3.8-Flash-Next IQR-V4 (超大 MoE)".into(),
-            repo_id: "StillDeadcode/qwen3.8-next-flash-iqr-v4".into(),
-            file_name: None,
-            format_kind: "rad".into(),
-            architecture: "qwen3next".into(),
-            quant: "IQR-V4".into(),
-            approx_size_bytes: 64 * GIB,
-            n_ctx_train: 262_144,
-            n_expert: 512,
-            has_vision: true,
-            draft_arch: Some("MTP (3)".into()),
-            sha256: None,
-            category: "高质量 / 大显存".into(),
-            min_tier_label: "双卡 R9700 / 32G+ RAM".into(),
-            description: "旗舰级 MoE 模型，内置 MTP depth-3 投机头与视觉塔，支持专家分层与磁盘 n-gram。".into(),
-            tags: vec!["RAD2".into(), "超大MoE".into(), "视觉".into(), "MTP".into()],
-        },
-        // --- .gguf（llama-server 全 AMD 显卡通用：RDNA1/2/3/3.5/4、APU、CDNA、Vega）---
-        CatalogModel {
-            id: "qwen3-8b-gguf".into(),
-            display_name: "Qwen3-8B (GGUF 自由选量化)".into(),
-            repo_id: "unsloth/Qwen3-8B-GGUF".into(),
-            file_name: None,
-            format_kind: "gguf".into(),
-            architecture: "qwen3".into(),
-            quant: "多档可选".into(),
-            approx_size_bytes: 5 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 0,
-            has_vision: false,
-            draft_arch: None,
-            sha256: None,
-            category: "轻量 / 入门".into(),
-            min_tier_label: "6G-8G 全 AMD 显卡".into(),
-            description: "适配 RX 6600/6700/7600 及核显 APU，Vulkan/ROCm 均可流畅运行。".into(),
-            tags: vec!["GGUF".into(), "全AMD通用".into(), "Vulkan".into(), "轻量".into()],
-        },
-        CatalogModel {
-            id: "qwen3-14b-gguf".into(),
-            display_name: "Qwen3-14B (GGUF 自由选量化)".into(),
-            repo_id: "unsloth/Qwen3-14B-GGUF".into(),
-            file_name: None,
-            format_kind: "gguf".into(),
-            architecture: "qwen3".into(),
-            quant: "多档可选".into(),
-            approx_size_bytes: 9 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 0,
-            has_vision: false,
-            draft_arch: None,
-            sha256: None,
-            category: "主流 / 均衡".into(),
-            min_tier_label: "12G-16G 全 AMD 显卡".into(),
-            description: "适合 RX 6700 XT / 7700 XT / 9060 XT 等 12-16GB 显卡的均衡主力模型。".into(),
-            tags: vec!["GGUF".into(), "全AMD通用".into(), "Vulkan".into()],
-        },
-        CatalogModel {
-            id: "qwen3-30b-a3b-gguf".into(),
-            display_name: "Qwen3-30B-A3B MoE (GGUF 自由选量化)".into(),
-            repo_id: "unsloth/Qwen3-30B-A3B-GGUF".into(),
-            file_name: None,
-            format_kind: "gguf".into(),
-            architecture: "qwen3moe".into(),
-            quant: "多档可选".into(),
-            approx_size_bytes: 18 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 128,
-            has_vision: false,
-            draft_arch: None,
-            sha256: None,
-            category: "主力 / 代码".into(),
-            min_tier_label: "16G+ / Strix Halo APU".into(),
-            description: "高性价比 30B MoE 模型，RDNA2/3/3.5 APU/RDNA4 均可通过 llama-server 分层跑起。".into(),
-            tags: vec!["GGUF".into(), "MoE".into(), "全AMD通用".into(), "APU推荐".into()],
-        },
-        CatalogModel {
-            id: "gemma-3-12b-it-gguf".into(),
-            display_name: "Gemma 3 12B IT (GGUF + 视觉)".into(),
-            repo_id: "unsloth/gemma-3-12b-it-GGUF".into(),
-            file_name: None,
-            format_kind: "gguf".into(),
-            architecture: "gemma3".into(),
-            quant: "多档可选".into(),
-            approx_size_bytes: 8 * GIB,
-            n_ctx_train: 131_072,
-            n_expert: 0,
-            has_vision: true,
-            draft_arch: None,
-            sha256: None,
-            category: "通用 / 多模态".into(),
-            min_tier_label: "10G-16G 全 AMD 显卡".into(),
-            description: "多语言与视觉理解兼顾，可顺带下载 mmproj 文件启用图片输入。".into(),
-            tags: vec!["GGUF".into(), "全AMD通用".into(), "视觉".into()],
-        },
-        CatalogModel {
-            id: "qwen2.5-coder-7b-gguf".into(),
-            display_name: "Qwen2.5-Coder-7B-Instruct (GGUF)".into(),
-            repo_id: "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF".into(),
-            file_name: None,
-            format_kind: "gguf".into(),
-            architecture: "qwen2".into(),
-            quant: "多档可选".into(),
-            approx_size_bytes: 5 * GIB,
-            n_ctx_train: 32_768,
-            n_expert: 0,
-            has_vision: false,
-            draft_arch: None,
-            sha256: None,
-            category: "轻量 / 入门".into(),
-            min_tier_label: "6G-8G 全 AMD 显卡".into(),
-            description: "经典轻量化代码补全与本地助手，几乎所有老款 AMD 显卡和笔记本核显都能跑。".into(),
-            tags: vec!["GGUF".into(), "代码".into(), "全AMD通用".into()],
-        },
-    ]
-}
-
-/// Hugging Face 镜像源解析：环境变量 HF_ENDPOINT 优先，其次设置文件 hf_endpoint，最后官方。
-/// 返回不带尾斜杠的 base URL。
 pub fn hf_base_url() -> String {
     let env = std::env::var("HF_ENDPOINT").unwrap_or_default();
     let v = env.trim();
@@ -314,7 +72,8 @@ pub fn hf_base_url() -> String {
 /// 规范化镜像 base：缺 scheme 时补 https://，去掉尾斜杠。
 fn normalize_hf_base(v: &str) -> String {
     let v = v.trim().trim_end_matches('/');
-    if v.starts_with("http://") || v.starts_with("https://") {
+    let lower = v.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
         v.to_string()
     } else {
         format!("https://{v}")
@@ -324,18 +83,34 @@ fn normalize_hf_base(v: &str) -> String {
 /// 把 huggingface.co 的 URL 改写为当前镜像 base（非 HF 直链原样放行）。
 /// 在 DownloadManager::start() 入库前调用，使任务存储的 url 即为镜像地址。
 pub fn rewrite_hf_url(url: &str) -> String {
-    let base = hf_base_url();
+    rewrite_hf_url_with_base(url, &hf_base_url())
+}
+
+/// 改写为指定镜像 base（纯函数，供属性测试注入 base）。
+/// 主机须精确为 huggingface.co：前缀后只能跟 /、: 或结尾，否则放行。
+pub fn rewrite_hf_url_with_base(url: &str, base: &str) -> String {
     if base == "https://huggingface.co" {
         return url.to_string();
     }
     let lower = url.to_ascii_lowercase();
     for scheme in ["https://huggingface.co", "http://huggingface.co"] {
-        if lower.strip_prefix(scheme).is_some() {
-            // 按原 URL 的 scheme 长度切分，保留路径部分原始大小写
-            return format!("{base}{}", &url[scheme.len()..]);
+        if let Some(rest) = lower.strip_prefix(scheme) {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with(':') {
+                // 按原 URL 的 scheme 长度切分，保留路径部分原始大小写
+                return format!("{base}{}", &url[scheme.len()..]);
+            }
         }
     }
     url.to_string()
+}
+
+/// 解析 Content-Range 头的起始字节（纯函数，供属性测试）。
+/// 仅当头形如 `bytes <start>-<end>` 且能解析为整数时返回 Some(start)。
+pub fn parse_content_range_start(header: &str) -> Option<u64> {
+    header
+        .strip_prefix("bytes ")
+        .and_then(|v| v.split('-').next())
+        .and_then(|v| v.trim().parse::<u64>().ok())
 }
 
 fn hf_client() -> Result<reqwest::Client, String> {
@@ -747,7 +522,12 @@ impl DownloadManager {
         let final_path = dir.join(&safe_name);
         let part_path = dir.join(format!("{safe_name}.part"));
 
-        let existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let mut existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        // .part 已超过预期大小：续传只会继续追加并最终校验失败，先截断重下以收敛。
+        if expected_size > 0 && existing > expected_size {
+            let _ = std::fs::remove_file(&part_path);
+            existing = 0;
+        }
         if expected_size > 0 {
             let need = expected_size.saturating_sub(existing);
             if let Some(free) = free_disk_bytes(&dir) {
@@ -759,29 +539,6 @@ impl DownloadManager {
                         need as f64 / 1073741824.0
                     ));
                 }
-            }
-        }
-
-        // 并发上限：同时下载/校验任务至多 2 个
-        {
-            let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let active = tasks
-                .iter()
-                .filter(|t| matches!(t.status.as_str(), "downloading" | "verifying"))
-                .count();
-            if active >= 2 {
-                return Err("同时下载任务已达上限（2 个），请等待当前任务完成后再试".into());
-            }
-        }
-
-        // 防止重复下载同一个目标文件
-        {
-            let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            if tasks.iter().any(|t| {
-                t.dest_path == final_path.display().to_string()
-                    && matches!(t.status.as_str(), "queued" | "downloading" | "verifying")
-            }) {
-                return Err(format!("已在下载队列中: {safe_name}"));
             }
         }
 
@@ -810,7 +567,24 @@ impl DownloadManager {
             .lock()
             .unwrap()
             .insert(id.clone(), cancel_flag.clone());
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(0, task.clone());
+        // 并发上限 + 重复检查 + 插入须在同一把锁内完成，否则两路并发 start 都能看到 <2 后各插入。
+        {
+            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let active = tasks
+                .iter()
+                .filter(|t| matches!(t.status.as_str(), "downloading" | "verifying"))
+                .count();
+            if active >= 2 {
+                return Err("同时下载任务已达上限（2 个），请等待当前任务完成后再试".into());
+            }
+            if tasks.iter().any(|t| {
+                t.dest_path == final_path.display().to_string()
+                    && matches!(t.status.as_str(), "queued" | "downloading" | "verifying")
+            }) {
+                return Err(format!("已在下载队列中: {}", task.file_name));
+            }
+            tasks.insert(0, task.clone());
+        }
         let _ = app.emit("download-progress", task.clone());
 
         let tasks_ref = self.tasks.clone();
@@ -884,9 +658,7 @@ impl DownloadManager {
                         .headers()
                         .get(reqwest::header::CONTENT_RANGE)
                         .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.strip_prefix("bytes "))
-                        .and_then(|v| v.split('-').next())
-                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .and_then(parse_content_range_start)
                         .map(|start| start == offset)
                         .unwrap_or(false);
                     if !range_ok {
@@ -1036,7 +808,15 @@ impl DownloadManager {
                             cancels_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&task_id);
                             return;
                         }
-                        _ => sha_ok = None,
+                        _ => {
+                            update(&|t| {
+                                t.status = "failed".into();
+                                t.sha256_ok = Some(false);
+                                t.error = Some("SHA-256 校验执行失败，已保留 .part 文件供排查".into());
+                            });
+                            cancels_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&task_id);
+                            return;
+                        }
                     }
                 }
             }
@@ -1089,16 +869,64 @@ mod tests {
     }
 
     #[test]
-    fn curated_catalog_covers_rad_and_gguf() {
-        let items = curated_catalog();
-        assert!(items.iter().any(|m| m.format_kind == "rad"));
-        assert!(items.iter().any(|m| m.format_kind == "gguf"));
-        assert!(items.iter().any(|m| m.id.contains("qwen4")));
-    }
-
-    #[test]
     fn free_disk_bytes_returns_some_for_tmp() {
         let free = free_disk_bytes(&std::env::temp_dir());
         assert!(free.unwrap_or(0) > 0);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn rewrite_idempotent_and_host_boundary(url in "https?://huggingface\\.co(/.*)?") {
+            let base = "https://hf-mirror.com";
+            let once = rewrite_hf_url_with_base(&url, base);
+            prop_assert_eq!(rewrite_hf_url_with_base(&once, base), once.clone());
+            prop_assert!(once.starts_with(base));
+        }
+
+        #[test]
+        fn rewrite_rejects_lookalike_hosts(host in "huggingface\\.co(\\.evil\\.com|@evil\\.com|:443/ok|/ok)") {
+            let url = format!("https://{host}");
+            // :443/ 与 /ok 应被改写，.evil/@evil 不应
+            let out = rewrite_hf_url_with_base(&url, "https://hf-mirror.com");
+            if host.contains(".evil") || host.contains("@evil") {
+                prop_assert_eq!(out, url);
+            } else {
+                prop_assert!(out.starts_with("https://hf-mirror.com"));
+            }
+        }
+
+        #[test]
+        fn normalize_base_shape(v in "[^/\\s]{1,20}") {
+            let out = normalize_hf_base(&v);
+            let lower = out.to_ascii_lowercase();
+            prop_assert!(lower.starts_with("http://") || lower.starts_with("https://"));
+            prop_assert!(!out.ends_with('/'));
+            prop_assert_eq!(normalize_hf_base(&out), out);
+        }
+
+        #[test]
+        fn content_range_start_only(bytes in 0u64..100000) {
+            prop_assert_eq!(parse_content_range_start(&format!("bytes {bytes}-999")), Some(bytes));
+            prop_assert_eq!(parse_content_range_start("bytes abc-999"), None);
+            prop_assert_eq!(parse_content_range_start("items 1-2"), None);
+        }
+
+        #[test]
+        fn sha256_chunk_invariance(data in proptest::collection::vec(0u8..=255, 0..200), split in 0usize..200) {
+            let split = split.min(data.len());
+            let mut a = Sha256::new();
+            a.update(&data);
+            let full = a.finalize();
+            let mut b = Sha256::new();
+            b.update(&data[..split]);
+            b.update(&data[split..]);
+            prop_assert_eq!(b.finalize(), full);
+        }
     }
 }

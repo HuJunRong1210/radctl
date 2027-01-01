@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Download, Save, History, AlertTriangle } from "lucide-react";
+import { Check, Download, Save, History, AlertTriangle, Cpu } from "lucide-react";
 import {
   configBackups,
   configCheckText,
@@ -8,12 +8,17 @@ import {
   configSave,
   gpuList,
   modelsScan,
+  settingsLoad,
+  settingsSave,
   type BackupInfo,
   type CheckResult,
   type ConfigLoad,
   type GpuInfo,
+  type GpuRuntimeSettings,
+  type RadctlSettings,
   type RadModelInfo,
 } from "../lib/ipc";
+import { Checkbox, Select } from "../components/ui";
 import {
   applyForm,
   extractForm,
@@ -40,6 +45,11 @@ export default function ConfigPage() {
   const [baseYaml, setBaseYaml] = useState("");
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
   const [localModels, setLocalModels] = useState<RadModelInfo[]>([]);
+  const [appSettings, setAppSettings] = useState<RadctlSettings | null>(null);
+  const [gpuEnvDraft, setGpuEnvDraft] = useState<GpuRuntimeSettings | null>(null);
+  const [gpuBusy, setGpuBusy] = useState(false);
+  const [refreshDraft, setRefreshDraft] = useState<number | null>(null);
+  const [refreshBusy, setRefreshBusy] = useState(false);
 
   const refreshBackups = () =>
     configBackups().then(setBackups).catch(() => {});
@@ -82,6 +92,13 @@ export default function ConfigPage() {
     loadFromDisk();
     gpuList().then(setGpus).catch(() => {});
     modelsScan().then(setLocalModels).catch(() => {});
+    settingsLoad()
+      .then((s) => {
+        setAppSettings(s);
+        setGpuEnvDraft(s.gpu_env);
+        setRefreshDraft(s.refresh_interval_s ?? 1);
+      })
+      .catch(() => {});
   }, []);
 
   const doCheck = async () => {
@@ -191,8 +208,53 @@ export default function ConfigPage() {
     }
   };
 
+  const gpuEnvDirty = Boolean(
+    appSettings && gpuEnvDraft && JSON.stringify(gpuEnvDraft) !== JSON.stringify(appSettings.gpu_env),
+  );
+
+  const toggleGpuSel = (idx: number) => {
+    if (!gpuEnvDraft) return;
+    const cur = gpuEnvDraft.selected_gpus;
+    const next = cur.includes(idx) ? cur.filter((x) => x !== idx) : [...cur, idx].sort((a, b) => a - b);
+    setGpuEnvDraft({ ...gpuEnvDraft, selected_gpus: next });
+  };
+
+  const saveGpuEnv = async () => {
+    if (!appSettings || !gpuEnvDraft) return;
+    setGpuBusy(true);
+    try {
+      const next: RadctlSettings = { ...appSettings, gpu_env: gpuEnvDraft };
+      await settingsSave(next);
+      setAppSettings(next);
+      gToast.ok("已保存 GPU 选择与环境变量（重启生效）");
+    } catch (e) {
+      gToast.error(String(e));
+    } finally {
+      setGpuBusy(false);
+    }
+  };
+
+  const refreshDirty = Boolean(
+    appSettings && refreshDraft !== null && refreshDraft !== appSettings.refresh_interval_s,
+  );
+
+  const saveRefresh = async () => {
+    if (!appSettings || refreshDraft === null) return;
+    setRefreshBusy(true);
+    try {
+      const next: RadctlSettings = { ...appSettings, refresh_interval_s: refreshDraft };
+      await settingsSave(next);
+      setAppSettings(next);
+      gToast.ok("已保存刷新间隔（切回各页面后生效）");
+    } catch (e) {
+      gToast.error(String(e));
+    } finally {
+      setRefreshBusy(false);
+    }
+  };
+
   return (
-    <div className="flex h-full flex-col gap-3 p-4">
+    <div className="flex h-full flex-col gap-3 overflow-hidden p-4">
       {/* 工具条 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-ink-800 bg-ink-900 px-3 py-2">
         <span className="font-mono text-xs text-slate-500">
@@ -205,7 +267,7 @@ export default function ConfigPage() {
               onClick={m === "form" ? enterForm : enterYaml}
               className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 mode === m
-                  ? "bg-ink-600 text-slate-100"
+                  ? "bg-accent text-white"
                   : "text-slate-500 hover:text-slate-300"
               }`}
             >
@@ -246,27 +308,9 @@ export default function ConfigPage() {
         </div>
       )}
 
-      {check && (
-        <div
-          className={`shrink-0 rounded border p-2 text-xs ${
-            check.ok
-              ? "border-ok/30 bg-ok/5 text-ok"
-              : "border-err/30 bg-err/5 text-err"
-          }`}
-        >
-          <div className="mb-1 flex items-center gap-1.5 font-medium">
-            <AlertTriangle size={12} />
-            {check.ok
-              ? `校验通过 (exit ${check.exit_code})`
-              : `校验未通过 (exit ${check.exit_code})`}
-          </div>
-          <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[11px] opacity-80">
-            {check.lines.join("\n")}
-          </pre>
-        </div>
-      )}
-
-      {/* 编辑区：表单 / YAML 双模式 */}
+      {/* 左右分栏：左编辑器占满高度、右 340px 侧栏放校验结果 + GPU 与环境变量 + 备份；<lg 时侧栏落到编辑器下方 */}
+      <div className="grid min-h-0 flex-1 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1fr)_340px] max-lg:grid-rows-[minmax(0,1fr)_auto]">
+        {/* 编辑区：表单 / YAML 双模式 */}
       <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-ink-800 bg-ink-900">
         <div className="border-b border-ink-800 px-3 py-1.5 text-[11px] text-slate-500">
           {mode === "form" ? (
@@ -298,10 +342,64 @@ export default function ConfigPage() {
               setCheck(null);
             }}
             spellCheck={false}
-            className="min-h-0 flex-1 resize-none bg-[#0a0e18] p-3 font-mono text-xs leading-relaxed text-slate-200 outline-none"
+            className="min-h-0 flex-1 resize-none bg-surface-panel p-3 font-mono text-xs leading-relaxed text-slate-200 outline-none"
           />
         )}
       </div>
+
+        {/* 右侧栏：校验结果 + GPU 与环境变量 + 备份，独立滚动 */}
+        <div className="flex min-h-0 flex-col gap-3 overflow-auto max-lg:max-h-[42vh]">
+          {check && (
+            <div
+              className={`shrink-0 rounded-lg border p-3 text-xs ${
+                check.ok
+                  ? "border-ok/30 bg-ok/5 text-ok"
+                  : "border-err/30 bg-err/5 text-err"
+              }`}
+            >
+              <div className="mb-1 flex items-center gap-1.5 font-medium">
+                <AlertTriangle size={12} />
+                {check.ok
+                  ? `校验通过 (exit ${check.exit_code})`
+                  : `校验未通过 (exit ${check.exit_code})`}
+              </div>
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[11px] opacity-80">
+                {check.lines.join("\n")}
+              </pre>
+            </div>
+          )}
+
+      {/* 刷新间隔（全局生效，独立于上方 radiance.yaml 的保存） */}
+      {refreshDraft !== null && (
+        <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900 p-3 text-[11px]">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-200">刷新间隔</span>
+            <button
+              type="button"
+              onClick={saveRefresh}
+              disabled={refreshBusy}
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium ${
+                refreshDirty ? "bg-accent text-white" : "bg-accent/20 text-accent"
+              } disabled:opacity-40`}
+            >
+              <Save size={11} /> {refreshDirty ? "保存刷新间隔" : "已保存"}
+            </button>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[10px] text-slate-500">界面轮询间隔（实时指标 / 状态 / 诊断）</span>
+            <Select
+              size="xs"
+              value={String(refreshDraft)}
+              onChange={(v) => setRefreshDraft(Number(v))}
+              options={[1, 2, 3, 5, 10].map((s) => ({
+                value: String(s),
+                label: `每 ${s} 秒`,
+              }))}
+              className="w-full"
+            />
+          </div>
+        </div>
+      )}
 
       {/* 备份 */}
       <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900 px-3 py-2">
@@ -327,6 +425,99 @@ export default function ConfigPage() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* GPU 与环境变量（全局生效，独立于上方 radiance.yaml 的保存） */}
+      {gpuEnvDraft && (
+        <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900 p-3 text-[11px]">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <Cpu size={12} className="text-ok" /> GPU 与环境变量（全局生效）
+            </span>
+            <button
+              type="button"
+              onClick={saveGpuEnv}
+              disabled={gpuBusy}
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium ${
+                gpuEnvDirty ? "bg-accent text-white" : "bg-accent/20 text-accent"
+              } disabled:opacity-40`}
+            >
+              <Save size={11} /> {gpuEnvDirty ? "保存 GPU 设置" : "已保存"}
+            </button>
+          </div>
+          {gpus.length > 0 && (
+            <div className="mb-2.5 flex flex-wrap gap-2">
+              {gpus.map((g) => (
+                <Checkbox
+                  key={g.index}
+                  checked={gpuEnvDraft.selected_gpus.includes(g.index)}
+                  onChange={() => toggleGpuSel(g.index)}
+                  className="rounded border border-ink-700 bg-surface-panel px-2 py-1 text-[10px] text-slate-200"
+                >
+                  <span>
+                    GPU{g.index} {g.name} ({g.gfx ?? "?"}, {g.arch_family})
+                    {g.rocm_override_hint && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setGpuEnvDraft({
+                            ...gpuEnvDraft,
+                            hsa_override_gfx_version: g.rocm_override_hint!,
+                          });
+                        }}
+                        className="ml-1.5 rounded bg-warn/20 px-1 py-0.5 text-[9px] text-warn hover:bg-warn/30"
+                        title="点击填入推荐 HSA_OVERRIDE_GFX_VERSION"
+                      >
+                        覆盖 {g.rocm_override_hint}
+                      </button>
+                    )}
+                  </span>
+                </Checkbox>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-500">HIP_VISIBLE_DEVICES (可选)</span>
+              <input
+                value={gpuEnvDraft.hip_visible_devices}
+                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, hip_visible_devices: e.target.value })}
+                placeholder="留空 = 跟随勾选"
+                className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-500">HSA_OVERRIDE_GFX_VERSION</span>
+              <input
+                value={gpuEnvDraft.hsa_override_gfx_version}
+                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, hsa_override_gfx_version: e.target.value })}
+                placeholder="如 11.0.0 / 10.3.0"
+                className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-500">VK_ICD_FILENAMES</span>
+              <input
+                value={gpuEnvDraft.vk_icd_filenames}
+                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, vk_icd_filenames: e.target.value })}
+                placeholder="默认自动"
+                className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-slate-500">ROCM_PATH</span>
+              <input
+                value={gpuEnvDraft.rocm_path}
+                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, rocm_path: e.target.value })}
+                placeholder="默认 /opt/rocm"
+                className="rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+        </div>
       </div>
     </div>
   );

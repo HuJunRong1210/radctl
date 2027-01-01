@@ -397,15 +397,25 @@ export function applyForm(
 
 // 两段 YAML 解析后内容是否一致（忽略注释、缩进、流式/块式等格式差异）。
 // 用于判断"表单回填 vs 当前原文"是否只是排版差异，是则不标记未保存。
+/** 递归排序键后序列化，使键序不同的语义相同文档比较为相等。 */
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    return `{${Object.keys(v as Record<string, unknown>)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableStringify((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
 export function yamlEqual(a: string, b: string): boolean {
   if (a === b) return true;
   try {
     const da = parseDocument(a);
     const db = parseDocument(b);
     if (da.errors.length > 0 || db.errors.length > 0) return false;
-    return (
-      JSON.stringify(da.toJS() ?? null) === JSON.stringify(db.toJS() ?? null)
-    );
+    return stableStringify(da.toJS() ?? null) === stableStringify(db.toJS() ?? null);
   } catch {
     return false;
   }

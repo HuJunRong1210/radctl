@@ -114,6 +114,7 @@ export interface RadctlSettings {
   llama: LlamaSettings;
   gpu_env: GpuRuntimeSettings;
   hf_endpoint?: string;
+  refresh_interval_s: number;
 }
 
 export interface RadModelInfo {
@@ -211,26 +212,6 @@ export interface FitPlan {
   notes: string[];
   standard_preset: ModelPreset | null;
   llama_patch: LlamaPlanPatch | null;
-}
-
-export interface CatalogModel {
-  id: string;
-  display_name: string;
-  repo_id: string;
-  file_name: string | null;
-  format_kind: "rad" | "gguf" | string;
-  architecture: string;
-  quant: string;
-  approx_size_bytes: number;
-  n_ctx_train: number;
-  n_expert: number;
-  has_vision: boolean;
-  draft_arch: string | null;
-  sha256: string | null;
-  category: string;
-  min_tier_label: string;
-  description: string;
-  tags: string[];
 }
 
 export interface HfRepoSummary {
@@ -395,8 +376,6 @@ export const serverRestart = () => invoke<ServerStatus>("server_restart");
 // ---------- 配置 ----------
 
 export const configLoad = () => invoke<ConfigLoad>("config_load");
-export const configCheck = () => invoke<CheckResult>("config_check");
-
 /** 校验编辑器缓冲区内容（不保存、不动磁盘文件）。 */
 export const configCheckText = (yaml: string) =>
   invoke<CheckResult>("config_check_text", { yaml });
@@ -434,9 +413,8 @@ export const gpuPlanBatch = (inputs: PlanInput[]) =>
   invoke<FitPlan[]>("gpu_plan_batch", { inputs });
 export const llamaAutoDetect = () => invoke<string>("llama_auto_detect");
 
-// ---------- 模型目录、HF 搜索与下载 ----------
+// ---------- HF 搜索与下载 ----------
 
-export const catalogList = () => invoke<CatalogModel[]>("catalog_list");
 export const diskFreeSpace = (dir: string) =>
   invoke<number | null>("disk_free_space", { dir });
 export const hfSearchModels = (
@@ -482,6 +460,17 @@ export const processStopGraceful = (pid: number) =>
 export const memoryDropCaches = () => invoke<string>("memory_drop_caches");
 export const memoryFlushSwap = () => invoke<string>("memory_flush_swap");
 export const envCheck = () => invoke<EnvCheckItem[]>("env_check");
+export interface LiveMetrics {
+  online: boolean;
+  decode_tps: number | null;
+  prefill_tps: number | null;
+  in_flight: number;
+  last_request_at: number | null;
+  uptime_s: number | null;
+}
+
+export const liveMetrics = () => invoke<LiveMetrics>("live_metrics");
+
 export const runtimeDiagnostics = () =>
   invoke<RuntimeDiagnostics>("runtime_diagnostics");
 export const tuneStatus = () => invoke<TuneStatus>("tune_status");

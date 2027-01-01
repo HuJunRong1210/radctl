@@ -9,7 +9,7 @@ import {
   type ServerStatus,
 } from "../lib/ipc";
 import { extractForm } from "../lib/radyaml";
-import { displayModelName, fmtNum } from "../lib/format";
+import { displayModelName, fmtNum, normalizeEngineMode } from "../lib/format";
 import { PillToggle, Toggle } from "../components/ui";
 import { useToast } from "../components/Toast";
 
@@ -43,7 +43,7 @@ export default function ConnectPage({
     try {
       const s = await settingsLoad();
       const rawMode = status?.engine_mode ?? s.engine_mode;
-      const effMode = rawMode === "llama" ? "llama" : "standard";
+      const effMode = normalizeEngineMode(rawMode);
       if (effMode === "llama") {
         isNonStandard = true;
         setProviderLabel("llama-server");
@@ -231,14 +231,14 @@ Context  : ${contextLimit}`;
             <input
               value={modelId}
               onChange={(e) => setModelId(e.target.value)}
-              className="w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
+              className="w-full rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
             />
           </Field>
           <Field label="显示名称">
             <input
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 text-xs text-slate-200 outline-none focus:border-accent/50"
+              className="w-full rounded border border-ink-700 bg-surface px-2 py-1 text-xs text-slate-200 outline-none focus:border-accent/50"
             />
           </Field>
           <Field label="上下文上限 limit.context">
@@ -246,7 +246,7 @@ Context  : ${contextLimit}`;
               type="number"
               value={contextLimit}
               onChange={(e) => setContextLimit(Number(e.target.value) || 0)}
-              className="w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
+              className="w-full rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
             />
           </Field>
           <Field label="最大输出 limit.output">
@@ -254,7 +254,7 @@ Context  : ${contextLimit}`;
               type="number"
               value={outputLimit}
               onChange={(e) => setOutputLimit(Number(e.target.value) || 0)}
-              className="w-full rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
+              className="w-full rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent/50"
             />
           </Field>
         </div>
@@ -382,7 +382,7 @@ function SnippetCard({
           )}
         </button>
       </div>
-      <pre className="flex-1 overflow-auto rounded bg-[#0a0e18] p-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
+      <pre className="flex-1 overflow-auto rounded bg-surface-panel p-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
         {code}
       </pre>
     </div>

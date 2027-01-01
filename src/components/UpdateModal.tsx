@@ -156,7 +156,7 @@ export default function UpdateModal({
 
         <div className="space-y-4 overflow-y-auto p-4 text-xs">
           {/* Section 1: radctl 本体更新 */}
-          <section className="space-y-2.5 rounded-lg border border-ink-800 bg-[#0b101b] p-3">
+          <section className="space-y-2.5 rounded-lg border border-ink-800 bg-surface-panel p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-200">radctl 本体</span>
               {checking && !update ? (
@@ -191,7 +191,7 @@ export default function UpdateModal({
             )}
 
             {update?.notes && (
-              <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-ink-800 bg-[#070b12] p-2.5 font-sans text-[11px] leading-relaxed text-slate-300">
+              <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-ink-800 bg-surface p-2.5 font-sans text-[11px] leading-relaxed text-slate-300">
                 {update.notes}
               </pre>
             )}
@@ -265,13 +265,13 @@ export default function UpdateModal({
           </section>
 
           {/* Section 2: 依赖引擎状态 */}
-          <section className="space-y-2 rounded-lg border border-ink-800 bg-[#0b101b] p-3">
+          <section className="space-y-2 rounded-lg border border-ink-800 bg-surface-panel p-3">
             <div className="font-semibold text-slate-200">依赖推理引擎状态</div>
             <div className="space-y-2">
               {engines.map((eng) => (
                 <div
                   key={eng.key}
-                  className="rounded border border-ink-800 bg-[#070b12] px-2.5 py-2"
+                  className="rounded border border-ink-800 bg-surface px-2.5 py-2"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span

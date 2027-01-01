@@ -10,7 +10,6 @@ import {
   Play,
   RotateCw,
   Save,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -23,6 +22,7 @@ import {
   engineStatuses,
   engineSwitchMode,
   gpuList,
+  liveMetrics,
   gpuPlanModel,
   llamaAutoDetect,
   modelPickFile,
@@ -41,8 +41,8 @@ import {
   type EngineStatus,
   type FitPlan,
   type GpuInfo,
-  type GpuRuntimeSettings,
   type HealthPayload,
+  type LiveMetrics,
   type LlamaSettings,
   type LoadProgress,
   type LogLine,
@@ -59,12 +59,23 @@ import {
   displayModelName,
   fmtBytes,
   fmtNum,
+  normalizeEngineMode,
 } from "../lib/format";
-import { Checkbox, NumberInput, Select, Toggle } from "../components/ui";
+import { NumberInput, Select, Toggle } from "../components/ui";
 import { useToast } from "../components/Toast";
 import type { PageId } from "../App";
 
 const MAX_LINES = 5000;
+
+function fmtDuration(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
 
 function fmtUptime(startedAt: number | null): string {
   if (!startedAt) return "—";
@@ -111,9 +122,9 @@ export default function ServicePage({
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [appSettings, setAppSettings] = useState<RadctlSettings | null>(null);
   const [llDraft, setLlDraft] = useState<LlamaSettings | null>(null);
-  const [gpuEnvDraft, setGpuEnvDraft] = useState<GpuRuntimeSettings | null>(null);
   const [engines, setEngines] = useState<EngineStatus[]>([]);
-  const [showGpuPanel, setShowGpuPanel] = useState(false);
+  const [live, setLive] = useState<LiveMetrics | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const pending = useRef<LogLine[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -179,16 +190,25 @@ export default function ServicePage({
     return () => un?.();
   }, []);
 
+  const [refreshSec, setRefreshSec] = useState(1);
+  const telemetryInFlight = useRef(false);
   const refreshTelemetry = () => {
-    gpuList().then(setGpus).catch(() => {});
-    systemSnapshot().then(setSys).catch(() => {});
+    if (telemetryInFlight.current) return;
+    telemetryInFlight.current = true;
+    Promise.all([
+      gpuList().then(setGpus).catch(() => {}),
+      systemSnapshot().then(setSys).catch(() => {}),
+      liveMetrics().then(setLive).catch(() => {}),
+    ]).finally(() => {
+      telemetryInFlight.current = false;
+    });
   };
 
   useEffect(() => {
     refreshTelemetry();
-    const timer = setInterval(refreshTelemetry, 3000);
+    const timer = setInterval(refreshTelemetry, refreshSec * 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [refreshSec]);
 
   useEffect(() => {
     Promise.all([
@@ -211,19 +231,20 @@ export default function ServicePage({
       if (tune) setTuneInfo(tune);
       if (s) {
         setAppSettings(s);
+        setRefreshSec(s.refresh_interval_s ?? 1);
         setLlDraft(s.llama);
-        setGpuEnvDraft(s.gpu_env);
         const rawMode = status?.engine_mode ?? s.engine_mode;
-        const effMode: EngineMode = rawMode === "llama" ? "llama" : "standard";
+        const effMode: EngineMode = normalizeEngineMode(rawMode);
         setSelectedModel(effMode === "llama" ? s.llama.model_path : stdPath);
       } else if (stdPath) {
         setSelectedModel(stdPath);
       }
     });
-  }, [status?.phase, status?.engine_mode]);
+    // 只依赖 engine_mode：phase 变化（starting→loading→running）不应重置用户未保存的 llDraft。
+  }, [status?.engine_mode]);
 
   const rawEngineMode = status?.engine_mode ?? appSettings?.engine_mode;
-  const engineMode: EngineMode = rawEngineMode === "llama" ? "llama" : "standard";
+  const engineMode: EngineMode = normalizeEngineMode(rawEngineMode);
 
   const activeInfoPath =
     selectedModel || (engineMode === "llama" ? llDraft?.model_path || "" : activePath);
@@ -264,7 +285,6 @@ export default function ServicePage({
       const s = await settingsLoad();
       setAppSettings(s);
       setLlDraft(s.llama);
-      setGpuEnvDraft(s.gpu_env);
       setSelectedModel(mode === "llama" ? s.llama.model_path : activePath);
     } catch (e) {
       setToast(String(e));
@@ -276,12 +296,6 @@ export default function ServicePage({
   const llDirty = Boolean(
     appSettings && llDraft && JSON.stringify(llDraft) !== JSON.stringify(appSettings.llama),
   );
-  const gpuEnvDirty = Boolean(
-    appSettings &&
-      gpuEnvDraft &&
-      JSON.stringify(gpuEnvDraft) !== JSON.stringify(appSettings.gpu_env),
-  );
-
   const saveLlama = async () => {
     if (!appSettings || !llDraft) return;
     setBusy(true);
@@ -294,23 +308,6 @@ export default function ServicePage({
       setSavedMsg("已保存 llama-server 参数（重启生效）");
       gToast.ok("已保存 llama-server 参数（重启生效）");
       setTimeout(() => setSavedMsg(null), 2500);
-    } catch (e) {
-      setToast(String(e));
-      gToast.error(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveGpuEnv = async () => {
-    if (!appSettings || !gpuEnvDraft) return;
-    setBusy(true);
-    setToast(null);
-    try {
-      const next: RadctlSettings = { ...appSettings, gpu_env: gpuEnvDraft };
-      await settingsSave(next);
-      setAppSettings(next);
-      gToast.ok("已保存 GPU 选择与环境变量（重启生效）");
     } catch (e) {
       setToast(String(e));
       gToast.error(String(e));
@@ -500,13 +497,6 @@ export default function ServicePage({
     }
   })();
 
-  const toggleGpuSel = (idx: number) => {
-    if (!gpuEnvDraft) return;
-    const cur = gpuEnvDraft.selected_gpus;
-    const next = cur.includes(idx) ? cur.filter((x) => x !== idx) : [...cur, idx].sort((a, b) => a - b);
-    setGpuEnvDraft({ ...gpuEnvDraft, selected_gpus: next });
-  };
-
   return (
     <div className="flex h-full flex-col gap-3 p-4 overflow-auto">
       {!firstRunDone && (
@@ -516,17 +506,63 @@ export default function ServicePage({
           <span className="text-slate-500">（首次成功启动后此条自动消失）</span>
         </div>
       )}
+      {/* 实时指标大框：全宽置顶，运行中用渐变、离线为纯色 */}
+      {(() => {
+        const running = ["starting", "loading", "running"].includes(phase);
+        const tiles = [
+          { k: "解码速度", v: live?.decode_tps != null ? live.decode_tps.toFixed(1) : "—", unit: "tok/s" },
+          { k: "预填充", v: live?.prefill_tps != null ? live.prefill_tps.toFixed(1) : "—", unit: "tok/s" },
+          { k: "在飞任务", v: live ? String(live.in_flight) : "—", unit: "" },
+          {
+            k: "已运行",
+            v:
+              live?.uptime_s != null
+                ? fmtDuration(live.uptime_s)
+                : fmtUptime(status?.started_at ?? null),
+            unit: "",
+          },
+        ];
+        return (
+          <section
+            className="anim-card-in shrink-0 rounded-xl border border-ink-800 p-4"
+            style={running ? { background: "var(--hero-grad)" } : undefined}
+          >
+            <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <span className={`inline-block h-2 w-2 rounded-full ${running ? "bg-ok" : "bg-slate-600"}`} />
+              实时指标
+            </div>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {tiles.map((t) => (
+                <div
+                  key={t.k}
+                  className="rounded-lg border border-ink-800 bg-surface-panel px-3.5 py-3"
+                >
+                  <div className="mb-1.5 text-[11px] text-slate-500">{t.k}</div>
+                  <div className="font-mono text-2xl font-bold leading-tight text-slate-100">
+                    {t.v}
+                    {t.unit && (
+                      <span className="ml-1 text-xs font-normal text-slate-500">{t.unit}</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
       {/* 状态卡 + 双引擎运行控制 */}
       <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-lg border border-ink-800 bg-ink-900 p-4">
-          <div className="mb-3 text-xs font-medium uppercase tracking-wider text-slate-500">
-            服务状态
+        <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-4">
+          <div className="mb-1 text-xs font-medium uppercase tracking-wider text-slate-500">
+            当前模型
+          </div>
+          <div className="mb-3 text-sm font-semibold text-slate-100">
+            {displayModelName(localModels.find((m) => m.path === activeInfoPath)?.name || activeInfoPath) || "未选模型"}
           </div>
           <dl className="space-y-1.5 text-sm">
             <Row k="引擎" v={engineMode === "llama" ? "llama-server" : "标准 · radiance"} />
             <Row k="地址" v={status?.address ?? "—"} />
             <Row k="PID" v={status?.pid != null ? String(status.pid) : "—"} />
-            <Row k="已运行" v={fmtUptime(status?.started_at ?? null)} />
             <Row
               k="健康"
               v={health?.online ? `ok${health.status ? ` (${health.status})` : ""}` : "未探测到"}
@@ -540,7 +576,7 @@ export default function ServicePage({
           </dl>
         </div>
 
-        <div className="rounded-lg border border-ink-800 bg-ink-900 p-4">
+        <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-slate-500">
               <span
@@ -555,7 +591,7 @@ export default function ServicePage({
                 onClick={() => switchMode("standard")}
                 disabled={busy}
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                  engineMode === "standard" ? "bg-ink-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  engineMode === "standard" ? "bg-accent text-white" : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 标准 · Radiance
@@ -659,6 +695,8 @@ export default function ServicePage({
 
           {toast && <div className="mt-2.5 rounded bg-err/10 px-3 py-1.5 text-xs text-err">{toast}</div>}
 
+          {/* 参数 + 显卡与环境：统一在一个框下展示 */}
+          <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900 p-3">
           {/* 动态当前模型摘要与硬件自检灯号 */}
           {(() => {
             const info = localModels.find((m) => m.path === activeInfoPath);
@@ -719,7 +757,10 @@ export default function ServicePage({
               : activeFields["ngram-placement"] || "";
 
             return (
-              <div key={`${engineMode}-${activeInfoPath}`} className="anim-card-in mt-3 space-y-2 border-t border-ink-800 pt-2.5 text-[11px]">
+              <div
+                key={`${engineMode}-${activeInfoPath}`}
+                className="anim-card-in space-y-2 text-[11px]"
+              >
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono font-semibold text-slate-100" title={activeInfoPath}>
                     {titleModel}
@@ -803,7 +844,10 @@ export default function ServicePage({
 
       {/* ---------- llama-server 参数卡片（全 AMD 显卡通用）---------- */}
       {engineMode === "llama" && llDraft && (
-        <div key="llama-card" className="anim-card-in shrink-0 rounded-lg border border-ok/30 bg-ink-900 p-3">
+        <div
+          key="llama-card"
+          className="anim-card-in shrink-0 rounded-lg border border-ok/30 bg-ink-900 p-3"
+        >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-200">
               <Cpu size={13} className="text-ok" /> llama-server 参数
@@ -913,7 +957,7 @@ export default function ServicePage({
                   value={llDraft.tensor_split}
                   onChange={(e) => setLlDraft({ ...llDraft, tensor_split: e.target.value })}
                   placeholder="如 40,60"
-                  className="min-w-0 flex-1 rounded border border-ink-700 bg-[#070b12] px-1.5 py-1 font-mono text-[11px] text-slate-200 outline-none"
+                  className="min-w-0 flex-1 rounded border border-ink-700 bg-surface px-1.5 py-1 font-mono text-[11px] text-slate-200 outline-none"
                 />
               </div>
             </div>
@@ -928,7 +972,7 @@ export default function ServicePage({
               value={llDraft.binary}
               onChange={(e) => setLlDraft({ ...llDraft, binary: e.target.value })}
               placeholder="llama-server 可执行文件路径"
-              className="w-52 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[10px] text-slate-200 outline-none"
+              className="w-52 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[10px] text-slate-200 outline-none"
             />
             <button
               type="button"
@@ -944,7 +988,7 @@ export default function ServicePage({
               value={llDraft.extra_args}
               onChange={(e) => setLlDraft({ ...llDraft, extra_args: e.target.value })}
               placeholder="附加参数，如 --no-mmap --temp 0.6"
-              className="min-w-[180px] flex-1 rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[10px] text-slate-200 outline-none"
+              className="min-w-[180px] flex-1 rounded border border-ink-700 bg-surface px-2 py-1 font-mono text-[10px] text-slate-200 outline-none"
             />
             <Toggle checked={llDraft.flash_attn} onChange={(v) => setLlDraft({ ...llDraft, flash_attn: v })} label="Flash Attn" />
             <Toggle checked={llDraft.jinja} onChange={(v) => setLlDraft({ ...llDraft, jinja: v })} label="Jinja" />
@@ -962,8 +1006,11 @@ export default function ServicePage({
         </div>
       )}
 
+
+      </div>
+
       {/* 模型快捷切换 + 全 AMD 显卡列表 & 多卡环境 + 实时显存预算 */}
-      <div className="grid shrink-0 grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid shrink-0 grid-cols-3 gap-3">
         {(() => {
           const cardPath = activeInfoPath;
           const cardOptions = [
@@ -986,13 +1033,13 @@ export default function ServicePage({
             }),
           ];
           return (
-            <div className="rounded-lg border border-ink-800 bg-ink-900 p-3">
-              <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
-                <span className="flex items-center gap-1.5">
+            <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-medium text-slate-400">
+                <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                   <HardDrive size={12} className="text-accent" /> 当前模型
                 </span>
                 {onNavigate && (
-                  <button onClick={() => onNavigate("models")} className="text-[10px] text-accent hover:underline">
+                  <button onClick={() => onNavigate("models")} className="shrink-0 whitespace-nowrap text-[10px] text-accent hover:underline">
                     模型库 / 下载 →
                   </button>
                 )}
@@ -1023,19 +1070,20 @@ export default function ServicePage({
           );
         })()}
 
-        {/* 全 AMD 显卡列表 + 环境变量面板开关 */}
-        <div className="rounded-lg border border-ink-800 bg-ink-900 p-3">
-          <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
-            <span className="flex items-center gap-1.5">
+        {/* 全 AMD 显卡列表（多卡与环境变量设置在配置页） */}
+        <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-medium text-slate-400">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               <Cpu size={12} className="text-ok" /> AMD 显卡与内存 ({gpus.length})
             </span>
-            <button
-              type="button"
-              onClick={() => setShowGpuPanel((v) => !v)}
-              className="flex items-center gap-1 text-[10px] text-accent hover:underline"
-            >
-              <SlidersHorizontal size={10} /> {showGpuPanel ? "收起设置" : "多卡 / 环境变量"}
-            </button>
+            {onNavigate && (
+              <button
+                onClick={() => onNavigate("config")}
+                className="shrink-0 whitespace-nowrap text-[10px] text-accent hover:underline"
+              >
+                多卡 / 环境变量 →
+              </button>
+            )}
           </div>
           <div className="max-h-24 space-y-1.5 overflow-auto font-mono text-[10px]">
             {gpus.length === 0 ? (
@@ -1043,9 +1091,8 @@ export default function ServicePage({
             ) : (
               gpus.map((g) => (
                 <div key={g.index} className="flex items-center justify-between gap-2 text-slate-300">
-                  <span className="shrink-0 whitespace-nowrap" title={g.name}>
-                    GPU{g.index} {g.gfx ?? "?"}{" "}
-                    <span className="text-slate-500">{g.is_apu ? "APU" : g.arch_family}</span>
+                  <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={`${g.name} · ${g.is_apu ? "APU" : g.arch_family}`}>
+                    GPU{g.index} {g.gfx ?? "?"}
                   </span>
                   <span className="shrink-0 whitespace-nowrap text-slate-400">
                     {g.is_apu
@@ -1058,8 +1105,8 @@ export default function ServicePage({
             )}
             {sys && (
               <div className="flex items-center justify-between gap-2 border-t border-ink-800 pt-1 text-slate-400">
-                <span>RAM / EPP</span>
-                <span>
+                <span className="shrink-0">RAM / EPP</span>
+                <span className="shrink-0 whitespace-nowrap">
                   {(sys.mem_available / 1024 ** 3).toFixed(1)}G / {(sys.mem_total / 1024 ** 3).toFixed(1)}G ·{" "}
                   <span className={sys.cpu_epp === "performance" ? "text-ok" : "text-warn"}>
                     {sys.cpu_epp ?? sys.cpu_governor ?? "—"}
@@ -1070,11 +1117,11 @@ export default function ServicePage({
           </div>
         </div>
 
-        <div className="rounded-lg border border-ink-800 bg-ink-900 p-3">
-          <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-400">
-            <span>{diag?.vram ? "实际可用 KV Tokens" : "硬件匹配评估"}</span>
+        <div className="anim-card-in rounded-lg border border-ink-800 bg-ink-900 p-3">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-medium text-slate-400">
+            <span className="shrink-0 whitespace-nowrap">{diag?.vram ? "实际可用 KV Tokens" : "硬件匹配评估"}</span>
             {onNavigate && (
-              <button onClick={() => onNavigate("tune")} className="text-[10px] text-accent hover:underline">
+              <button onClick={() => onNavigate("tune")} className="shrink-0 whitespace-nowrap text-[10px] text-accent hover:underline">
                 调优诊断 →
               </button>
             )}
@@ -1115,95 +1162,6 @@ export default function ServicePage({
         </div>
       </div>
 
-      {/* 可折叠的多卡选择 & AMD 环境变量面板 */}
-      {showGpuPanel && gpuEnvDraft && (
-        <div className="shrink-0 rounded-lg border border-ink-700 bg-ink-900 p-3 text-[11px]">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-slate-200">多卡设备选择与 AMD 环境变量覆盖（全局生效）</span>
-            <button
-              type="button"
-              onClick={saveGpuEnv}
-              disabled={busy}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium ${
-                gpuEnvDirty ? "bg-accent text-white" : "bg-accent/20 text-accent"
-              }`}
-            >
-              <Save size={11} /> {gpuEnvDirty ? "保存 GPU 设置" : "已保存"}
-            </button>
-          </div>
-          {gpus.length > 0 && (
-            <div className="mb-2.5 flex flex-wrap gap-2">
-              {gpus.map((g) => (
-                <Checkbox
-                  key={g.index}
-                  checked={gpuEnvDraft.selected_gpus.includes(g.index)}
-                  onChange={() => toggleGpuSel(g.index)}
-                  className="rounded border border-ink-700 bg-[#0a0e18] px-2 py-1 text-[10px] text-slate-200"
-                >
-                  <span>
-                    GPU{g.index} {g.name} ({g.gfx ?? "?"}, {g.arch_family})
-                    {g.rocm_override_hint && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setGpuEnvDraft({
-                            ...gpuEnvDraft,
-                            hsa_override_gfx_version: g.rocm_override_hint!,
-                          });
-                        }}
-                        className="ml-1.5 rounded bg-warn/20 px-1 py-0.5 text-[9px] text-warn hover:bg-warn/30"
-                        title="点击填入推荐 HSA_OVERRIDE_GFX_VERSION"
-                      >
-                        覆盖 {g.rocm_override_hint}
-                      </button>
-                    )}
-                  </span>
-                </Checkbox>
-              ))}
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">HIP_VISIBLE_DEVICES (可选)</span>
-              <input
-                value={gpuEnvDraft.hip_visible_devices}
-                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, hip_visible_devices: e.target.value })}
-                placeholder="留空 = 跟随勾选"
-                className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
-              />
-            </label>
-            <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">HSA_OVERRIDE_GFX_VERSION</span>
-              <input
-                value={gpuEnvDraft.hsa_override_gfx_version}
-                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, hsa_override_gfx_version: e.target.value })}
-                placeholder="如 11.0.0 / 10.3.0"
-                className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
-              />
-            </label>
-            <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">VK_ICD_FILENAMES</span>
-              <input
-                value={gpuEnvDraft.vk_icd_filenames}
-                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, vk_icd_filenames: e.target.value })}
-                placeholder="默认自动"
-                className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
-              />
-            </label>
-            <label className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-slate-500">ROCM_PATH</span>
-              <input
-                value={gpuEnvDraft.rocm_path}
-                onChange={(e) => setGpuEnvDraft({ ...gpuEnvDraft, rocm_path: e.target.value })}
-                placeholder="默认 /opt/rocm"
-                className="rounded border border-ink-700 bg-[#070b12] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none"
-              />
-            </label>
-          </div>
-        </div>
-      )}
-
       {/* 加载进度 */}
       {["starting", "loading"].includes(phase) && (
         <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900 px-4 py-3">
@@ -1217,21 +1175,30 @@ export default function ServicePage({
         </div>
       )}
 
-      {/* 日志 */}
-      <div className="flex min-h-[200px] flex-1 flex-col rounded-lg border border-ink-800 bg-ink-900">
-        <div className="flex items-center gap-2 border-b border-ink-800 px-3 py-2">
+      {/* 日志：默认收起为抽屉，点标题栏展开 */}
+      <div className="shrink-0 rounded-lg border border-ink-800 bg-ink-900">
+        <div
+          className="flex cursor-pointer items-center gap-2 px-3 py-2"
+          onClick={() => setLogOpen((v) => !v)}
+          title={logOpen ? "收起日志" : "展开日志"}
+        >
           <Terminal size={14} className="text-slate-500" />
           <span className="text-xs font-medium text-slate-400">
             日志 · 最近 {lines.length} 行（上限 {MAX_LINES}）
           </span>
-          <button
-            onClick={() => setLines([])}
-            className="ml-auto flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-500 hover:bg-ink-800 hover:text-slate-300"
-          >
-            <Trash2 size={12} /> 清空
-          </button>
+          <span className="ml-auto text-[11px] text-slate-500">{logOpen ? "收起" : "展开"}</span>
         </div>
-        <div ref={boxRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-[#0a0e18] p-3">
+        {logOpen && (
+        <div className="flex min-h-[200px] flex-1 flex-col border-t border-ink-800">
+          <div className="flex items-center justify-end border-b border-ink-800 px-3 py-1.5">
+            <button
+              onClick={() => setLines([])}
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-500 hover:bg-ink-800 hover:text-slate-300"
+            >
+              <Trash2 size={12} /> 清空
+            </button>
+          </div>
+          <div ref={boxRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface-panel p-3">
           {lines.length === 0 ? (
             <div className="text-xs text-slate-600">
               暂无日志。启动服务后，{engineMode === "llama" ? "llama-server" : "radiance"} 的 stdout/stderr 会实时显示在这里。
@@ -1245,6 +1212,8 @@ export default function ServicePage({
             ))
           )}
         </div>
+        </div>
+        )}
       </div>
     </div>
   );
@@ -1263,7 +1232,7 @@ function InfoChip({ text, tone }: { text: string; tone?: "accent" | "ok" }) {
 function Row({ k, v, mono, cls }: { k: string; v: string; mono?: boolean; cls?: string }) {
   return (
     <div className="flex gap-2">
-      <dt className="w-12 shrink-0 text-slate-500">{k}</dt>
+      <dt className="w-16 shrink-0 whitespace-nowrap text-slate-500">{k}</dt>
       <dd className={`min-w-0 break-all ${cls ?? "text-slate-200"} ${mono ? "font-mono text-xs" : ""}`}>{v}</dd>
     </div>
   );

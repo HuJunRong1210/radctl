@@ -68,17 +68,6 @@ fn config_load(state: tauri::State<'_, AppInner>) -> Result<ConfigLoad, String> 
 }
 
 #[tauri::command]
-async fn config_check(state: tauri::State<'_, AppInner>) -> Result<CheckResult, String> {
-    Ok(
-        config::check(
-            state.mgr.binary_path(),
-            Path::new(state.mgr.config_path()),
-        )
-        .await,
-    )
-}
-
-#[tauri::command]
 async fn config_check_text(
     state: tauri::State<'_, AppInner>,
     yaml: String,
@@ -287,12 +276,7 @@ fn llama_auto_detect() -> String {
     models::discover_llama_bin()
 }
 
-// ---------- 模型市场、Hugging Face 搜索与断点续传下载 ----------
-
-#[tauri::command]
-fn catalog_list() -> Vec<catalog::CatalogModel> {
-    catalog::curated_catalog()
-}
+// ---------- Hugging Face 搜索与断点续传下载 ----------
 
 #[tauri::command]
 fn disk_free_space(dir: String) -> Option<u64> {
@@ -388,6 +372,11 @@ async fn runtime_diagnostics(
     state: tauri::State<'_, AppInner>,
 ) -> Result<ops::RuntimeDiagnostics, String> {
     Ok(ops::fetch_runtime_diagnostics(&state.mgr).await)
+}
+
+#[tauri::command]
+async fn live_metrics(state: tauri::State<'_, AppInner>) -> Result<ops::LiveMetrics, String> {
+    Ok(ops::fetch_live_metrics(&state.mgr).await)
 }
 
 #[tauri::command]
@@ -526,7 +515,6 @@ pub fn run() {
             server_status,
             health_last,
             config_load,
-            config_check,
             config_check_text,
             config_save,
             config_backups,
@@ -545,7 +533,6 @@ pub fn run() {
             gpu_plan_model,
             gpu_plan_batch,
             llama_auto_detect,
-            catalog_list,
             disk_free_space,
             hf_search_models,
             hf_list_files,
@@ -560,6 +547,7 @@ pub fn run() {
             memory_flush_swap,
             env_check,
             runtime_diagnostics,
+            live_metrics,
             tune_status,
             tune_run,
             bench_run,
